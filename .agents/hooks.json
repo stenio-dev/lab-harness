@@ -1,0 +1,30 @@
+{
+  "harness-safety-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../scripts/hook_pre_tool.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "harness-post-verify": {
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../scripts/hook_post_verify.py",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
