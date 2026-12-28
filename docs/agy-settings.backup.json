@@ -1,0 +1,38 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/settings.json",
+  "colorScheme": "solarized dark",
+  "enableTerminalSandbox": true,
+  "permissions": {
+    "allow": [
+      "command(git status)",
+      "command(git diff)",
+      "command(git log)"
+    ],
+    "deny": [
+      "command(rm -rf)",
+      "command(rm -fr)",
+      "command(sudo)",
+      "command(git reset --hard)",
+      "command(git push --force)",
+      "command(git push -f)",
+      "read_file(/home/codespace/.ssh)",
+      "read_file(/home/codespace/.aws)",
+      "read_file(/home/codespace/.git-credentials)",
+      "read_file(/home/codespace/.config/antigravity)",
+      "read_file(/home/codespace/.gemini/antigravity-cli/antigravity-oauth-token-unified)",
+      "read_file(/home/codespace/.gemini/antigravity-cli/antigravity-oauth-token-unified-session)",
+      "read_file(/workspaces/lab-harness/.env)"
+    ],
+    "ask": [
+      "command(git commit)",
+      "command(git push)",
+      "write_file(/workspaces/lab-harness/.devcontainer)",
+      "write_file(/home/codespace/.gemini/antigravity-cli/settings.json)",
+      "write_file(/home/codespace/.gemini/config/mcp_config.json)"
+    ]
+  },
+  "toolPermission": "proceed-in-sandbox",
+  "trustedWorkspaces": [
+    "/workspaces/lab-harness"
+  ]
+}

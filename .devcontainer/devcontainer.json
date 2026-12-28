@@ -1,0 +1,5 @@
+{
+  "name": "lab-harness",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "postCreateCommand": "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+}
