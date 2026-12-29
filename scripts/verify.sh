@@ -1,81 +1,37 @@
-#!/usr/bin/env bash
-set -euo pipefail
+python3 - <<'PY'
+from pathlib import Path
 
-# ==========================================================
-# PARAMETROS DO PROJETO (ajuste ao criar um repo novo)
-# ==========================================================
-# No template, deixe vazio. Nos projetos: python | node | custom
-PROJECT_STACK="${PROJECT_STACK:-}"
+p = Path("scripts/verify.sh")
+text = p.read_text(encoding="utf-8")
 
-# Inclua aqui arquivos extras obrigatorios (ex.: "README.md" "pyproject.toml")
-REQUIRED_FILES=(
-  "AGENTS.md"
-  ".devcontainer/devcontainer.json"
-  ".agents/hooks.json"
-)
-# ==========================================================
+old_req = '  ".agents/hooks.json"\n)'
+new_req = '  ".agents/hooks.json"\n  "scripts/bootstrap-agy.sh"\n)'
+if '"scripts/bootstrap-agy.sh"' not in text:
+    if old_req not in text:
+        raise SystemExit("ERRO: bloco REQUIRED_FILES diferente do esperado; edite manualmente.")
+    text = text.replace(old_req, new_req, 1)
 
-echo "[1/4] Validando arquivos JSON..."
-while IFS= read -r -d '' f; do
-  if ! err="$(python3 -m json.tool "$f" 2>&1 >/dev/null)"; then
-    echo "  ERRO JSON em $f:"
-    echo "$err"
-    exit 1
-  fi
-  echo "  OK: $f"
-done < <(find . -name '*.json' -not -path './.git/*' -not -path './node_modules/*' -not -path './.venv/*' -print0)
+old_py = "    pytest -q || return 1"
+new_py = "    PYTHONDONTWRITEBYTECODE=1 pytest -q -p no:cacheprovider || return 1"
+if new_py not in text:
+    if old_py not in text:
+        raise SystemExit("ERRO: linha pytest -q diferente do esperado; edite manualmente.")
+    text = text.replace(old_py, new_py, 1)
 
-echo "[2/4] Verificando arquivos sensiveis rastreados no Git..."
-if git ls-files | grep -E '(^|/)\.env($|\.)|\.git-credentials|oauth-token|id_rsa|id_ed25519|\.pem$|\.key$|(^|/)settings\.json$' | grep -vE '(^|/)\.env\.(example|template)$'; then
-  echo "  ERRO: possivel arquivo sensivel rastreado no Git."
-  exit 1
-fi
-echo "  OK: nenhum arquivo sensivel rastreado."
+p.write_text(text, encoding="utf-8")
+print("OK: scripts/verify.sh atualizado.")
+PY
 
-echo "[3/4] Checando arquivos obrigatorios..."
-for req in "${REQUIRED_FILES[@]}"; do
-  if [ ! -s "$req" ]; then
-    echo "  ERRO: arquivo ausente ou vazio: $req"
-    exit 1
-  fi
-  echo "  OK: $req"
-done
+cat <<'EOF' > README.md
+# [Nome do Projeto] (baseado em lab-harness)
 
-echo "[4/4] Checando stack do projeto..."
-case "$PROJECT_STACK" in
-  "")
-    echo "  SKIP: nenhuma stack configurada (modo template)."
-    ;;
-  python)
-    if command -v ruff >/dev/null; then
-      ruff check .
-    else
-      echo "  WARN: ruff nao instalado."
-    fi
-    if command -v pytest >/dev/null; then
-      pytest -q
-    else
-      echo "  ERRO: pytest nao encontrado."
-      exit 1
-    fi
-    ;;
-  node)
-    npm run --if-present lint
-    npm run --if-present typecheck
-    npm test
-    ;;
-  custom)
-    if [ -x "./scripts/verify.stack.sh" ]; then
-      ./scripts/verify.stack.sh
-    else
-      echo "  ERRO: PROJECT_STACK=custom exige ./scripts/verify.stack.sh executavel."
-      exit 1
-    fi
-    ;;
-  *)
-    echo "  ERRO: PROJECT_STACK invalido: $PROJECT_STACK"
-    exit 1
-    ;;
-esac
+## Ao criar um repositorio a partir deste template
+1. Restaurar regras globais do `agy`: `bash scripts/bootstrap-agy.sh`
+2. (Opcional) Deixe `PROJECT_STACK=""` em `scripts/verify.sh` para autodetectar testes Python (`pytest`/`unittest`) e `scripts/verify.stack.sh`, ou defina `python`, `node` ou `custom` e ajuste `REQUIRED_FILES`
+3. Preencher os blocos `[PREENCHER]` em `AGENTS.md` (e adicionar `docs/` conforme a app crescer)
+4. (Opcional) Dentro do `agy`, rode `/skills reload` e `/setup-matt-pocock-skills` para configurar tracker e docs de dominio neste repositorio
+5. Validar o harness: `./scripts/verify.sh` e confirmar `/hooks` + `/permissions` no `agy`
+EOF
 
-echo "VERIFICACAO CONCLUIDA: OK"
+bash -n scripts/verify.sh
+git --no-pager diff scripts/verify.sh README.md
