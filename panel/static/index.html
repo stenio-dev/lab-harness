@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0f766e" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Harness UI" />
+    <title>lab-harness · Painel Operacional</title>
+    <link rel="manifest" href="/manifest.json" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M16 18h9v11h14V18h9v28h-9V35H25v11h-9z' fill='%23fff'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="header-brand">
+        <span class="brand-mark" aria-hidden="true">H</span>
+        <div class="brand-text">
+          <h1 class="app-title">lab-harness</h1>
+          <div class="branch-row">
+            <span class="branch-pill" id="header-branch">Carregando branch…</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          class="btn btn-ghost"
+          id="btn-theme"
+          aria-label="Alternar tema claro ou escuro"
+          title="Alternar tema"
+        >
+          <span id="theme-label">Tema</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary"
+          id="btn-refresh"
+          aria-label="Atualizar dados do painel"
+        >
+          Atualizar
+        </button>
+      </div>
+    </header>
+
+    <div
+      id="live-announcer"
+      class="sr-only"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
+
+    <main class="dashboard" id="dashboard">
+      <!-- STATUS -->
+      <section
+        class="panel-card is-active"
+        id="panel-status"
+        data-panel="status"
+        aria-labelledby="heading-status"
+      >
+        <div class="card-header">
+          <div>
+            <h2 id="heading-status">Status</h2>
+            <p class="card-subtitle">Git, commits recentes e apps detectados</p>
+          </div>
+          <span class="badge" id="status-branch-badge">…</span>
+        </div>
+
+        <div id="status-state" class="state-box" aria-live="polite">
+          Carregando status do repositorio…
+        </div>
+
+        <div id="status-content" class="stack-md" hidden>
+          <div class="subblock">
+            <h3 class="subblock-title">git status -sb</h3>
+            <pre class="code-box" id="git-status-output"></pre>
+          </div>
+
+          <div class="subblock">
+            <h3 class="subblock-title">Ultimos 5 commits</h3>
+            <ul class="item-list" id="commits-list"></ul>
+          </div>
+
+          <div class="subblock">
+            <h3 class="subblock-title">Apps em <code>apps/</code></h3>
+            <div class="chip-list" id="apps-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VERIFY -->
+      <section
+        class="panel-card"
+        id="panel-verify"
+        data-panel="verify"
+        aria-labelledby="heading-verify"
+      >
+        <div class="card-header">
+          <div>
+            <h2 id="heading-verify">Verify</h2>
+            <p class="card-subtitle">Executa <code>./scripts/verify.sh</code></p>
+          </div>
+          <span class="badge badge-neutral" id="verify-badge">Pronto</span>
+        </div>
+
+        <div class="toolbar">
+          <button type="button" class="btn btn-primary" id="btn-run-verify">
+            Executar verify.sh
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            id="btn-copy-verify"
+            disabled
+          >
+            Copiar saida
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            id="btn-wrap-verify"
+            aria-pressed="true"
+          >
+            Quebrar linhas
+          </button>
+        </div>
+
+        <div id="verify-meta" class="meta-bar" aria-live="polite">
+          Nenhuma execucao iniciada nesta sessao.
+        </div>
+
+        <div id="verify-warning" class="alert alert-warning" hidden></div>
+
+        <pre
+          class="code-box code-box-tall is-wrapped"
+          id="verify-output"
+          tabindex="0"
+          aria-label="Saida do verify.sh"
+        >Clique em "Executar verify.sh" para validar JSONs, arquivos obrigatorios e testes.</pre>
+      </section>
+
+      <!-- DOCS -->
+      <section
+        class="panel-card"
+        id="panel-docs"
+        data-panel="docs"
+        aria-labelledby="heading-docs"
+      >
+        <div class="card-header">
+          <div>
+            <h2 id="heading-docs">Docs</h2>
+            <p class="card-subtitle">Arquivos permitidos (.md e .json)</p>
+          </div>
+          <span class="badge badge-neutral" id="docs-count-badge">0</span>
+        </div>
+
+        <div id="docs-list-state" class="state-box" aria-live="polite">
+          Carregando lista de documentos…
+        </div>
+
+        <div
+          class="doc-selector"
+          id="docs-list"
+          role="listbox"
+          aria-label="Documentos disponiveis"
+          hidden
+        ></div>
+
+        <div class="doc-viewer-bar">
+          <span class="doc-current-path" id="doc-current-path">
+            Selecione um documento
+          </span>
+          <div class="doc-viewer-actions">
+            <button
+              type="button"
+              class="btn btn-secondary btn-compact"
+              id="btn-copy-doc"
+              disabled
+            >
+              Copiar
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-compact"
+              id="btn-wrap-doc"
+              aria-pressed="true"
+            >
+              Quebrar
+            </button>
+          </div>
+        </div>
+
+        <div id="doc-read-state" class="state-box" hidden aria-live="polite"></div>
+
+        <pre
+          class="code-box code-box-tall is-wrapped"
+          id="doc-content"
+          tabindex="0"
+          aria-label="Conteudo do documento selecionado"
+        >Escolha um arquivo acima para visualizar o conteudo.</pre>
+      </section>
+
+      <!-- SKILLS -->
+      <section
+        class="panel-card"
+        id="panel-skills"
+        data-panel="skills"
+        aria-labelledby="heading-skills"
+      >
+        <div class="card-header">
+          <div>
+            <h2 id="heading-skills">Skills</h2>
+            <p class="card-subtitle">Workspace <code>.agents/skills/</code></p>
+          </div>
+          <span class="badge badge-neutral" id="skills-count-badge">0</span>
+        </div>
+
+        <div id="skills-state" class="state-box" aria-live="polite">
+          Carregando skills do workspace…
+        </div>
+
+        <ul class="skills-list" id="skills-list" hidden></ul>
+      </section>
+    </main>
+
+    <nav class="bottom-nav" aria-label="Navegacao principal">
+      <button
+        type="button"
+        class="nav-tab is-active"
+        data-tab="status"
+        aria-current="page"
+      >
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M4 13h6v7H4zm10-9h6v16h-6zM4 4h6v7H4z"
+            fill="currentColor"
+          />
+        </svg>
+        <span>Status</span>
+      </button>
+
+      <button type="button" class="nav-tab" data-tab="verify">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M9.5 16.2 5.3 12l1.4-1.4 2.8 2.8 7.8-7.8 1.4 1.4z"
+            fill="currentColor"
+          />
+        </svg>
+        <span>Verify</span>
+      </button>
+
+      <button type="button" class="nav-tab" data-tab="docs">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M6 3h8l4 4v14H6zm2 2v14h8V8h-3V5zm1 6h6v2H9zm0 4h6v2H9z"
+            fill="currentColor"
+          />
+        </svg>
+        <span>Docs</span>
+      </button>
+
+      <button type="button" class="nav-tab" data-tab="skills">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M12 2 14.9 8.6 22 9.3l-5.3 4.7 1.6 7L12 17.3 5.7 21l1.6-7L2 9.3l7.1-.7z"
+            fill="currentColor"
+          />
+        </svg>
+        <span>Skills</span>
+      </button>
+    </nav>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>
