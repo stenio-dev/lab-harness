@@ -1,16 +1,16 @@
 {
-  "name": "lab-harness Panel",
+  "name": "lab-harness Fábrica",
   "short_name": "Harness UI",
-  "description": "Painel operacional local mobile-first do lab-harness (Status, Verify, Docs e Skills).",
+  "description": "Painel conversacional mobile-first do lab-harness (Fábrica, Status, Docs e Verify).",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#0f172a",
+  "background_color": "#0b1120",
   "theme_color": "#0f766e",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%230f766e'/%3E%3Cpath d='M32 36h18v22h28V36h18v56H78V70H50v22H32z' fill='%23ffffff'/%3E%3C/svg%3E",
+      "src": "/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

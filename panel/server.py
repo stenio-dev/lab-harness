@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import mimetypes
+import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 from http import HTTPStatus
@@ -15,6 +18,51 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
+
+
+def _import_agent_bridge():
+    """Import sibling agent_bridge.py reliably under CLI, package, or importlib loading."""
+    try:
+        from panel import agent_bridge as mod  # type: ignore[import-not-found]
+        return mod
+    except ImportError:
+        pass
+    try:
+        import agent_bridge as mod  # type: ignore[import-not-found]
+        return mod
+    except ImportError:
+        pass
+
+    module_name = "harness_panel_agent_bridge"
+    existing = sys.modules.get(module_name)
+    if existing is not None:
+        return existing
+    bridge_path = Path(__file__).resolve().parent / "agent_bridge.py"
+    spec = importlib.util.spec_from_file_location(module_name, bridge_path)
+    if spec is None or spec.loader is None:  # pragma: no cover
+        raise ImportError(f"Cannot load {bridge_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_bridge_mod = _import_agent_bridge()
+AgentBridge = _bridge_mod.AgentBridge
+AgentBridgeError = _bridge_mod.AgentBridgeError
+DEFAULT_HEARTBEAT_SECONDS = _bridge_mod.DEFAULT_HEARTBEAT_SECONDS
+MAX_CHAT_BODY_BYTES = _bridge_mod.MAX_CHAT_BODY_BYTES
+
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "manifest-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'none'"
+)
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
@@ -205,6 +253,8 @@ class HarnessPanelService:
         verify_timeout: float = DEFAULT_VERIFY_TIMEOUT,
         max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
         max_doc_bytes: int = DEFAULT_MAX_DOC_BYTES,
+        agy_cmd: list[str] | tuple[str, ...] | None = None,
+        heartbeat_interval: float = DEFAULT_HEARTBEAT_SECONDS,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self.static_dir = (
@@ -216,6 +266,15 @@ class HarnessPanelService:
         self.max_output_chars = max_output_chars
         self.max_doc_bytes = max_doc_bytes
         self._verify_lock = threading.Lock()
+        self.bridge = AgentBridge(
+            repo_root=self.repo_root,
+            list_skills_fn=self.list_skills,
+            agy_cmd=agy_cmd,
+            heartbeat_interval=heartbeat_interval,
+        )
+
+    def close(self) -> None:
+        self.bridge.close()
 
     def _run_git(self, args: list[str], timeout: float = 5.0) -> tuple[int, str]:
         try:
@@ -469,13 +528,16 @@ def create_handler_class(service: HarnessPanelService, quiet: bool = False):
             if not quiet:
                 super().log_message(format, *args)
 
+        def _send_security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+
         def _send_common_headers(self, content_type: str, length: int) -> None:
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(length))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "same-origin")
+            self._send_security_headers()
 
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
             body = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
@@ -489,6 +551,96 @@ def create_handler_class(service: HarnessPanelService, quiet: bool = False):
             self._send_common_headers(content_type, len(data))
             self.end_headers()
             self.wfile.write(data)
+
+        def _check_csrf_and_origin(self) -> bool:
+            if self.headers.get("X-Harness-UI") != "1":
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "Header obrigatorio 'X-Harness-UI: 1' ausente ou invalido."},
+                )
+                return False
+
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host")
+            forwarded_host = self.headers.get("X-Forwarded-Host")
+            if not validate_origin_header(origin, host, forwarded_host):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "Header 'Origin' nao permitido para este servidor."},
+                )
+                return False
+            return True
+
+        def _read_bounded_body(self, max_bytes: int) -> bytes:
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is None or raw_len.strip() == "":
+                return b""
+            try:
+                content_len = int(raw_len.strip())
+            except ValueError as exc:
+                raise PanelRequestError(
+                    HTTPStatus.BAD_REQUEST, "Header Content-Length invalido."
+                ) from exc
+            if content_len < 0:
+                raise PanelRequestError(
+                    HTTPStatus.BAD_REQUEST, "Header Content-Length negativo."
+                )
+            if content_len > max_bytes:
+                raise PanelRequestError(
+                    HTTPStatus.BAD_REQUEST,
+                    f"Payload excede o limite de {max_bytes} bytes.",
+                )
+            if content_len == 0:
+                return b""
+            return self.rfile.read(content_len)
+
+        def _handle_chat_stream(self, query: dict[str, list[str]]) -> None:
+            last_event_id: int | None = None
+            raw_last_id = self.headers.get("Last-Event-ID")
+            if not raw_last_id and query.get("last_event_id"):
+                raw_last_id = query["last_event_id"][0]
+            if raw_last_id:
+                try:
+                    last_event_id = int(raw_last_id.strip())
+                except ValueError:
+                    last_event_id = None
+
+            sub_queue, replay = service.bridge.subscribe(last_event_id=last_event_id)
+            self.close_connection = True
+            try:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-Accel-Buffering", "no")
+                self._send_security_headers()
+                self.end_headers()
+
+                def _write_sse_item(seq: int, ev_name: str, payload: dict[str, Any]) -> None:
+                    encoded = json.dumps(payload, ensure_ascii=False)
+                    frame = f"id: {seq}\nevent: {ev_name}\ndata: {encoded}\n\n"
+                    self.wfile.write(frame.encode("utf-8"))
+                    self.wfile.flush()
+
+                for seq, ev_name, payload in replay:
+                    _write_sse_item(seq, ev_name, payload)
+
+                while True:
+                    try:
+                        item = sub_queue.get(timeout=service.bridge.heartbeat_interval)
+                    except queue.Empty:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                        continue
+
+                    if item is None:
+                        break
+                    seq, ev_name, payload = item
+                    _write_sse_item(seq, ev_name, payload)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
+            finally:
+                service.bridge.unsubscribe(sub_queue)
 
         def _serve_static(self, raw_rel_path: str) -> None:
             rel = raw_rel_path.lstrip("/")
@@ -507,7 +659,10 @@ def create_handler_class(service: HarnessPanelService, quiet: bool = False):
                 return
 
             suffix = candidate.suffix.lower()
-            mime = STATIC_MIME_OVERRIDES.get(suffix)
+            if candidate.name == "manifest.json":
+                mime = "application/manifest+json; charset=utf-8"
+            else:
+                mime = STATIC_MIME_OVERRIDES.get(suffix)
             if mime is None:
                 guessed, _ = mimetypes.guess_type(str(candidate))
                 mime = guessed or "application/octet-stream"
@@ -534,12 +689,23 @@ def create_handler_class(service: HarnessPanelService, quiet: bool = False):
                     self._send_json(HTTPStatus.OK, service.read_doc(raw_doc_path))
                     return
 
+                if route == "/api/chat/state":
+                    self._send_json(HTTPStatus.OK, service.bridge.get_state())
+                    return
+
+                if route == "/api/chat/stream":
+                    query = parse_qs(parsed.query, keep_blank_values=True)
+                    self._handle_chat_stream(query)
+                    return
+
                 if route.startswith("/api/"):
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint nao encontrado."})
                     return
 
                 self._serve_static(route)
             except PanelRequestError as exc:
+                self._send_json(exc.status, {"error": exc.message})
+            except AgentBridgeError as exc:
                 self._send_json(exc.status, {"error": exc.message})
             except Exception as exc:  # pragma: no cover - defensive fallback
                 self._send_json(
@@ -551,48 +717,92 @@ def create_handler_class(service: HarnessPanelService, quiet: bool = False):
             parsed = urlparse(self.path)
             route = parsed.path
 
+            if route not in ("/api/verify", "/api/chat/send", "/api/chat/stop"):
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint nao encontrado."})
+                return
+
+            if not self._check_csrf_and_origin():
+                return
+
+            try:
+                if route == "/api/verify":
+                    self._drain_optional_body(64 * 1024)
+                    result = service.run_verify()
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+
+                if route == "/api/chat/send":
+                    raw_body = self._read_bounded_body(MAX_CHAT_BODY_BYTES)
+                    if not raw_body:
+                        raise PanelRequestError(
+                            HTTPStatus.BAD_REQUEST, "Corpo JSON obrigatorio."
+                        )
+                    try:
+                        payload = json.loads(raw_body.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        raise PanelRequestError(
+                            HTTPStatus.BAD_REQUEST, "JSON invalido no corpo da requisicao."
+                        ) from exc
+                    if not isinstance(payload, dict):
+                        raise PanelRequestError(
+                            HTTPStatus.BAD_REQUEST, "Payload deve ser um objeto JSON."
+                        )
+                    message = payload.get("message")
+                    conv_id = payload.get("conversation_id")
+                    started = service.bridge.start_turn(message, conv_id)
+                    self._send_json(HTTPStatus.ACCEPTED, started)
+                    return
+
+                if route == "/api/chat/stop":
+                    self._drain_optional_body(4 * 1024)
+                    stopped = service.bridge.stop_turn()
+                    self._send_json(HTTPStatus.OK, stopped)
+                    return
+            except PanelRequestError as exc:
+                self._send_json(exc.status, {"error": exc.message})
+            except AgentBridgeError as exc:
+                self._send_json(exc.status, {"error": exc.message})
+            except Exception as exc:  # pragma: no cover - defensive fallback
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Erro interno ao processar requisicao: {exc}"},
+                )
+
+        def _drain_optional_body(self, max_bytes: int) -> None:
             content_len = self.headers.get("Content-Length")
             if content_len:
                 try:
                     to_read = int(content_len)
                     if to_read > 0:
-                        self.rfile.read(min(to_read, 64 * 1024))
+                        self.rfile.read(min(to_read, max_bytes))
                 except ValueError:
                     pass
 
-            if route != "/api/verify":
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint nao encontrado."})
-                return
-
-            if self.headers.get("X-Harness-UI") != "1":
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {"error": "Header obrigatorio 'X-Harness-UI: 1' ausente ou invalido."},
-                )
-                return
-
-            origin = self.headers.get("Origin")
-            host = self.headers.get("Host")
-            forwarded_host = self.headers.get("X-Forwarded-Host")
-            if not validate_origin_header(origin, host, forwarded_host):
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {"error": "Header 'Origin' nao permitido para este servidor."},
-                )
-                return
-
-            try:
-                result = service.run_verify()
-                self._send_json(HTTPStatus.OK, result)
-            except PanelRequestError as exc:
-                self._send_json(exc.status, {"error": exc.message})
-            except Exception as exc:  # pragma: no cover - defensive fallback
-                self._send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"error": f"Erro interno ao executar verify: {exc}"},
-                )
-
     return HarnessPanelHandler
+
+
+class HarnessHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that cleans up SSE subscribers and child processes on close."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_class: type[BaseHTTPRequestHandler],
+        panel_service: HarnessPanelService,
+    ) -> None:
+        self.panel_service = panel_service
+        super().__init__(server_address, handler_class)
+
+    def shutdown(self) -> None:
+        self.panel_service.close()
+        super().shutdown()
+
+    def server_close(self) -> None:
+        self.panel_service.close()
+        super().server_close()
 
 
 def create_server(
@@ -603,6 +813,8 @@ def create_server(
     verify_timeout: float = DEFAULT_VERIFY_TIMEOUT,
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
     quiet: bool = False,
+    agy_cmd: list[str] | tuple[str, ...] | None = None,
+    heartbeat_interval: float = DEFAULT_HEARTBEAT_SECONDS,
 ) -> ThreadingHTTPServer:
     """Create a configured ThreadingHTTPServer instance."""
     resolved_root = (
@@ -615,9 +827,11 @@ def create_server(
         static_dir=static_dir,
         verify_timeout=verify_timeout,
         max_output_chars=max_output_chars,
+        agy_cmd=agy_cmd,
+        heartbeat_interval=heartbeat_interval,
     )
     handler_cls = create_handler_class(service, quiet=quiet)
-    return ThreadingHTTPServer((host, port), handler_cls)
+    return HarnessHTTPServer((host, port), handler_cls, panel_service=service)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

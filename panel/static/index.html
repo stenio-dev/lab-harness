@@ -6,22 +6,39 @@
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0f766e" />
+    <meta name="theme-color" content="#0f766e" id="meta-theme-color" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Harness UI" />
-    <title>lab-harness · Painel Operacional</title>
-    <link rel="manifest" href="/manifest.json" />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M16 18h9v11h14V18h9v28h-9V35H25v11h-9z' fill='%23fff'/%3E%3C/svg%3E"
-    />
+    <title>lab-harness · Fábrica Operacional</title>
+    <link rel="manifest" href="/manifest.json" crossorigin="use-credentials" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <header class="app-header">
       <div class="header-brand">
-        <span class="brand-mark" aria-hidden="true">H</span>
+        <svg
+          class="brand-icon"
+          viewBox="0 0 128 128"
+          width="36"
+          height="36"
+          aria-hidden="true"
+        >
+          <rect width="128" height="128" rx="28" fill="#0f766e" />
+          <circle
+            cx="64"
+            cy="64"
+            r="44"
+            fill="none"
+            stroke="#99f6e4"
+            stroke-width="3"
+            stroke-dasharray="8 6"
+            opacity="0.75"
+          />
+          <circle cx="104" cy="46" r="7" fill="#5eead4" />
+          <circle cx="26" cy="84" r="6" fill="#ccfbf1" />
+          <path d="M40 38h14v20h20V38h14v52H74V70H54v20H40z" fill="#ffffff" />
+        </svg>
         <div class="brand-text">
           <h1 class="app-title">lab-harness</h1>
           <div class="branch-row">
@@ -30,19 +47,39 @@
         </div>
       </div>
 
+      <nav class="desktop-nav" aria-label="Navegação principal desktop">
+        <button
+          type="button"
+          class="desktop-tab is-active"
+          data-tab="fabrica"
+          aria-current="page"
+        >
+          Fábrica
+        </button>
+        <button type="button" class="desktop-tab" data-tab="status">
+          Status
+        </button>
+        <button type="button" class="desktop-tab" data-tab="docs">
+          Docs
+        </button>
+        <button type="button" class="desktop-tab" data-tab="verify">
+          Verify
+        </button>
+      </nav>
+
       <div class="header-actions">
         <button
           type="button"
-          class="btn btn-ghost"
+          class="btn btn-ghost btn-compact"
           id="btn-theme"
-          aria-label="Alternar tema claro ou escuro"
-          title="Alternar tema"
+          aria-label="Alternar tema entre sistema, claro e escuro"
+          title="Alternar tema (Sistema / Claro / Escuro)"
         >
-          <span id="theme-label">Tema</span>
+          <span id="theme-label">Sistema</span>
         </button>
         <button
           type="button"
-          class="btn btn-secondary"
+          class="btn btn-secondary btn-compact"
           id="btn-refresh"
           aria-label="Atualizar dados do painel"
         >
@@ -59,10 +96,283 @@
       aria-atomic="true"
     ></div>
 
-    <main class="dashboard" id="dashboard">
+    <main class="workspace" id="workspace">
+      <!-- FABRICA (Chat central + Orbita reativa) -->
+      <section
+        class="view-section is-active"
+        id="panel-fabrica"
+        data-panel="fabrica"
+        aria-labelledby="heading-fabrica"
+      >
+        <!-- Mobile Horizontal Orbital Radar -->
+        <div class="mobile-radar" aria-label="Radar orbital">
+          <div class="mobile-radar-strip" id="mobile-radar-pills"></div>
+          <button
+            type="button"
+            class="btn btn-secondary btn-compact mobile-orbit-trigger"
+            id="btn-open-orbit-sheet"
+            aria-haspopup="dialog"
+            aria-controls="orbit-sheet"
+          >
+            Órbita (<span id="mobile-orbit-count">0</span>)
+          </button>
+        </div>
+
+        <div class="fabrica-stage">
+          <!-- Subtle concentric orbital SVG rings (desktop only) -->
+          <svg
+            class="orbit-backdrop"
+            viewBox="0 0 1200 720"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <ellipse
+              class="orbit-ring orbit-ring-outer"
+              cx="600"
+              cy="360"
+              rx="540"
+              ry="310"
+            />
+            <ellipse
+              class="orbit-ring orbit-ring-inner"
+              cx="600"
+              cy="360"
+              rx="420"
+              ry="245"
+            />
+            <line class="orbit-link" x1="250" y1="190" x2="355" y2="280" />
+            <line class="orbit-link" x1="250" y1="360" x2="355" y2="360" />
+            <line class="orbit-link" x1="250" y1="530" x2="355" y2="440" />
+            <line class="orbit-link" x1="950" y1="190" x2="845" y2="280" />
+            <line class="orbit-link" x1="950" y1="360" x2="845" y2="360" />
+            <line class="orbit-link" x1="950" y1="530" x2="845" y2="440" />
+          </svg>
+
+          <!-- Left Orbital Wing: Workspace Skills -->
+          <aside class="orbit-wing orbit-wing-left" aria-label="Órbita de skills">
+            <div class="orbit-wing-header">
+              <h2 class="orbit-wing-title">Skills</h2>
+              <span class="badge badge-neutral" id="orbit-skills-count">0</span>
+            </div>
+            <div class="orbit-list" id="orbit-skills-list"></div>
+          </aside>
+
+          <!-- Center Core: Conversational Chat -->
+          <div class="chat-core" id="chat-core">
+            <div class="chat-header">
+              <div class="chat-title-group">
+                <h2 id="heading-fabrica">Fábrica</h2>
+                <span class="chat-conv-pill" id="chat-conv-label">
+                  Nova sessão
+                </span>
+              </div>
+              <div class="chat-header-controls">
+                <span class="badge badge-neutral" id="chat-status-badge">
+                  Pronto
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-compact"
+                  id="btn-new-chat"
+                  title="Iniciar nova conversa"
+                >
+                  Nova
+                </button>
+              </div>
+            </div>
+
+            <div
+              id="chat-error-banner"
+              class="alert alert-error chat-error-banner"
+              role="alert"
+              hidden
+            >
+              <span id="chat-error-text"></span>
+              <div class="chat-error-actions">
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-compact"
+                  id="btn-chat-reconnect"
+                >
+                  Reconectar
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-compact"
+                  id="btn-chat-retry"
+                  hidden
+                >
+                  Reenviar
+                </button>
+              </div>
+            </div>
+
+            <div
+              class="chat-thread"
+              id="chat-thread"
+              tabindex="0"
+              aria-label="Histórico da conversa"
+            >
+              <div class="chat-empty" id="chat-empty">
+                <div class="chat-empty-icon" aria-hidden="true">
+                  <svg viewBox="0 0 48 48" width="34" height="34">
+                    <circle
+                      cx="24"
+                      cy="24"
+                      r="19"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-dasharray="5 4"
+                    />
+                    <circle cx="24" cy="24" r="6" fill="currentColor" />
+                    <circle cx="40" cy="14" r="3.5" fill="currentColor" />
+                    <circle cx="9" cy="33" r="3" fill="currentColor" />
+                  </svg>
+                </div>
+                <h3 class="chat-empty-title">Fábrica de Software Conversacional</h3>
+                <p class="chat-empty-text">
+                  Descreva um requisito de negócio, questione decisões de arquitetura
+                  ou refine uma especificação. A órbita acompanha em tempo real cada
+                  skill, ferramenta e subagente acionado pelo <code>agy</code>.
+                </p>
+                <div class="starter-chips" id="starter-chips">
+                  <button
+                    type="button"
+                    class="chip-btn"
+                    data-fill="/grill-with-docs Quero validar os requisitos de "
+                  >
+                    Validar requisitos (/grill-with-docs)
+                  </button>
+                  <button
+                    type="button"
+                    class="chip-btn"
+                    data-fill="/to-spec Transforme nossa discussão em especificação técnica."
+                  >
+                    Gerar especificação (/to-spec)
+                  </button>
+                  <button
+                    type="button"
+                    class="chip-btn"
+                    data-fill="Resuma a arquitetura atual deste repositório e os próximos riscos."
+                  >
+                    Mapear arquitetura atual
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div
+              class="chat-activity-bar"
+              id="chat-activity-bar"
+              aria-busy="false"
+              hidden
+            >
+              <span class="pulse-dot" aria-hidden="true"></span>
+              <span class="chat-activity-text" id="chat-activity-text">
+                Processando turno no agy…
+              </span>
+            </div>
+
+            <div class="chat-composer-wrap">
+              <div class="quick-chips" aria-label="Atalhos de comando">
+                <button
+                  type="button"
+                  class="chip-btn chip-cmd"
+                  data-fill="/grill-with-docs "
+                >
+                  /grill-with-docs
+                </button>
+                <button
+                  type="button"
+                  class="chip-btn chip-cmd"
+                  data-fill="/to-spec "
+                >
+                  /to-spec
+                </button>
+                <button
+                  type="button"
+                  class="chip-btn chip-cmd"
+                  data-fill="/to-tickets "
+                >
+                  /to-tickets
+                </button>
+              </div>
+
+              <form class="chat-composer" id="chat-form">
+                <label class="sr-only" for="chat-input">
+                  Mensagem para o agente agy
+                </label>
+                <textarea
+                  id="chat-input"
+                  class="chat-textarea"
+                  rows="2"
+                  maxlength="16000"
+                  placeholder="Digite sua instrução ou requisito… (Ctrl+Enter para enviar)"
+                ></textarea>
+                <div class="composer-actions">
+                  <button
+                    type="submit"
+                    class="btn btn-primary"
+                    id="btn-chat-send"
+                  >
+                    Enviar
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger"
+                    id="btn-chat-stop"
+                    hidden
+                  >
+                    Parar
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Right Orbital Wing: Dynamic Tools & Subagents -->
+          <aside
+            class="orbit-wing orbit-wing-right"
+            aria-label="Órbita de ferramentas e subagentes"
+          >
+            <div class="orbit-wing-header">
+              <h2 class="orbit-wing-title">Ferramentas &amp; Subagentes</h2>
+              <span class="badge badge-neutral" id="orbit-runtime-count">0</span>
+            </div>
+            <div class="orbit-list" id="orbit-runtime-list"></div>
+
+            <!-- Compact Desktop Satellite Inspector -->
+            <div class="orbit-inspector" id="desktop-inspector" hidden>
+              <div class="inspector-header">
+                <div class="inspector-title-wrap">
+                  <h3 class="inspector-title" id="desktop-inspector-name">
+                    Satélite
+                  </h3>
+                  <span class="badge badge-neutral" id="desktop-inspector-kind">
+                    tool
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-compact"
+                  id="btn-close-desktop-inspector"
+                  aria-label="Fechar inspetor"
+                >
+                  Fechar
+                </button>
+              </div>
+              <div class="inspector-meta" id="desktop-inspector-meta"></div>
+              <p class="inspector-desc" id="desktop-inspector-desc"></p>
+              <ul class="inspector-log" id="desktop-inspector-log"></ul>
+            </div>
+          </aside>
+        </div>
+      </section>
+
       <!-- STATUS -->
       <section
-        class="panel-card is-active"
+        class="view-section panel-card"
         id="panel-status"
         data-panel="status"
         aria-labelledby="heading-status"
@@ -70,13 +380,13 @@
         <div class="card-header">
           <div>
             <h2 id="heading-status">Status</h2>
-            <p class="card-subtitle">Git, commits recentes e apps detectados</p>
+            <p class="card-subtitle">Git, commits recentes, apps e skills</p>
           </div>
           <span class="badge" id="status-branch-badge">…</span>
         </div>
 
         <div id="status-state" class="state-box" aria-live="polite">
-          Carregando status do repositorio…
+          Carregando status do repositório…
         </div>
 
         <div id="status-content" class="stack-md" hidden>
@@ -86,7 +396,7 @@
           </div>
 
           <div class="subblock">
-            <h3 class="subblock-title">Ultimos 5 commits</h3>
+            <h3 class="subblock-title">Últimos 5 commits</h3>
             <ul class="item-list" id="commits-list"></ul>
           </div>
 
@@ -94,63 +404,21 @@
             <h3 class="subblock-title">Apps em <code>apps/</code></h3>
             <div class="chip-list" id="apps-list"></div>
           </div>
-        </div>
-      </section>
 
-      <!-- VERIFY -->
-      <section
-        class="panel-card"
-        id="panel-verify"
-        data-panel="verify"
-        aria-labelledby="heading-verify"
-      >
-        <div class="card-header">
-          <div>
-            <h2 id="heading-verify">Verify</h2>
-            <p class="card-subtitle">Executa <code>./scripts/verify.sh</code></p>
+          <div class="subblock">
+            <h3 class="subblock-title">
+              Skills em <code>.agents/skills/</code>
+              (<span id="skills-count-badge">0</span>)
+            </h3>
+            <div id="skills-state" class="state-box" hidden></div>
+            <ul class="skills-list" id="skills-list"></ul>
           </div>
-          <span class="badge badge-neutral" id="verify-badge">Pronto</span>
         </div>
-
-        <div class="toolbar">
-          <button type="button" class="btn btn-primary" id="btn-run-verify">
-            Executar verify.sh
-          </button>
-          <button
-            type="button"
-            class="btn btn-secondary"
-            id="btn-copy-verify"
-            disabled
-          >
-            Copiar saida
-          </button>
-          <button
-            type="button"
-            class="btn btn-ghost"
-            id="btn-wrap-verify"
-            aria-pressed="true"
-          >
-            Quebrar linhas
-          </button>
-        </div>
-
-        <div id="verify-meta" class="meta-bar" aria-live="polite">
-          Nenhuma execucao iniciada nesta sessao.
-        </div>
-
-        <div id="verify-warning" class="alert alert-warning" hidden></div>
-
-        <pre
-          class="code-box code-box-tall is-wrapped"
-          id="verify-output"
-          tabindex="0"
-          aria-label="Saida do verify.sh"
-        >Clique em "Executar verify.sh" para validar JSONs, arquivos obrigatorios e testes.</pre>
       </section>
 
       <!-- DOCS -->
       <section
-        class="panel-card"
+        class="view-section panel-card"
         id="panel-docs"
         data-panel="docs"
         aria-labelledby="heading-docs"
@@ -171,7 +439,7 @@
           class="doc-selector"
           id="docs-list"
           role="listbox"
-          aria-label="Documentos disponiveis"
+          aria-label="Documentos disponíveis"
           hidden
         ></div>
 
@@ -205,40 +473,154 @@
           class="code-box code-box-tall is-wrapped"
           id="doc-content"
           tabindex="0"
-          aria-label="Conteudo do documento selecionado"
-        >Escolha um arquivo acima para visualizar o conteudo.</pre>
+          aria-label="Conteúdo do documento selecionado"
+        >Escolha um arquivo acima para visualizar o conteúdo.</pre>
       </section>
 
-      <!-- SKILLS -->
+      <!-- VERIFY -->
       <section
-        class="panel-card"
-        id="panel-skills"
-        data-panel="skills"
-        aria-labelledby="heading-skills"
+        class="view-section panel-card"
+        id="panel-verify"
+        data-panel="verify"
+        aria-labelledby="heading-verify"
       >
         <div class="card-header">
           <div>
-            <h2 id="heading-skills">Skills</h2>
-            <p class="card-subtitle">Workspace <code>.agents/skills/</code></p>
+            <h2 id="heading-verify">Verify</h2>
+            <p class="card-subtitle">Executa <code>./scripts/verify.sh</code></p>
           </div>
-          <span class="badge badge-neutral" id="skills-count-badge">0</span>
+          <span class="badge badge-neutral" id="verify-badge">Pronto</span>
         </div>
 
-        <div id="skills-state" class="state-box" aria-live="polite">
-          Carregando skills do workspace…
+        <div class="toolbar">
+          <button type="button" class="btn btn-primary" id="btn-run-verify">
+            Executar verify.sh
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            id="btn-copy-verify"
+            disabled
+          >
+            Copiar saída
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            id="btn-wrap-verify"
+            aria-pressed="true"
+          >
+            Quebrar linhas
+          </button>
         </div>
 
-        <ul class="skills-list" id="skills-list" hidden></ul>
+        <div id="verify-meta" class="meta-bar" aria-live="polite">
+          Nenhuma execução iniciada nesta sessão.
+        </div>
+
+        <div id="verify-warning" class="alert alert-warning" hidden></div>
+
+        <pre
+          class="code-box code-box-tall is-wrapped"
+          id="verify-output"
+          tabindex="0"
+          aria-label="Saída do verify.sh"
+        >Clique em "Executar verify.sh" para validar JSONs, arquivos obrigatórios e testes.</pre>
       </section>
     </main>
 
-    <nav class="bottom-nav" aria-label="Navegacao principal">
+    <!-- Mobile Orbit Drawer / Sheet -->
+    <div
+      class="sheet-backdrop"
+      id="orbit-sheet-backdrop"
+      hidden
+      aria-hidden="true"
+    ></div>
+    <section
+      class="orbit-sheet"
+      id="orbit-sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="orbit-sheet-title"
+      hidden
+    >
+      <div class="sheet-header">
+        <div>
+          <h2 id="orbit-sheet-title">Mapa Orbital</h2>
+          <p class="card-subtitle">
+            Toque em um satélite para inspecionar atividades recentes
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-ghost btn-compact"
+          id="btn-close-orbit-sheet"
+          aria-label="Fechar mapa orbital"
+        >
+          Fechar
+        </button>
+      </div>
+
+      <div class="sheet-body">
+        <div class="orbit-inspector" id="mobile-inspector" hidden>
+          <div class="inspector-header">
+            <div class="inspector-title-wrap">
+              <h3 class="inspector-title" id="mobile-inspector-name">Satélite</h3>
+              <span class="badge badge-neutral" id="mobile-inspector-kind">
+                tool
+              </span>
+            </div>
+            <button
+              type="button"
+              class="btn btn-ghost btn-compact"
+              id="btn-close-mobile-inspector"
+              aria-label="Fechar detalhes do satélite"
+            >
+              Limpar
+            </button>
+          </div>
+          <div class="inspector-meta" id="mobile-inspector-meta"></div>
+          <p class="inspector-desc" id="mobile-inspector-desc"></p>
+          <ul class="inspector-log" id="mobile-inspector-log"></ul>
+        </div>
+
+        <div class="subblock">
+          <h3 class="subblock-title">Ferramentas e Subagentes</h3>
+          <div class="orbit-list" id="sheet-runtime-list"></div>
+        </div>
+
+        <div class="subblock">
+          <h3 class="subblock-title">Skills do Workspace</h3>
+          <div class="orbit-list" id="sheet-skills-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Fixed Mobile Bottom Navigation -->
+    <nav class="bottom-nav" aria-label="Navegação principal">
       <button
         type="button"
         class="nav-tab is-active"
-        data-tab="status"
+        data-tab="fabrica"
         aria-current="page"
       >
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle
+            cx="12"
+            cy="12"
+            r="8.5"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-dasharray="3 2"
+          />
+          <circle cx="12" cy="12" r="3" fill="currentColor" />
+          <circle cx="18.5" cy="7.5" r="2" fill="currentColor" />
+        </svg>
+        <span>Fábrica</span>
+      </button>
+
+      <button type="button" class="nav-tab" data-tab="status">
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path
             d="M4 13h6v7H4zm10-9h6v16h-6zM4 4h6v7H4z"
@@ -246,16 +628,6 @@
           />
         </svg>
         <span>Status</span>
-      </button>
-
-      <button type="button" class="nav-tab" data-tab="verify">
-        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M9.5 16.2 5.3 12l1.4-1.4 2.8 2.8 7.8-7.8 1.4 1.4z"
-            fill="currentColor"
-          />
-        </svg>
-        <span>Verify</span>
       </button>
 
       <button type="button" class="nav-tab" data-tab="docs">
@@ -268,14 +640,14 @@
         <span>Docs</span>
       </button>
 
-      <button type="button" class="nav-tab" data-tab="skills">
+      <button type="button" class="nav-tab" data-tab="verify">
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path
-            d="M12 2 14.9 8.6 22 9.3l-5.3 4.7 1.6 7L12 17.3 5.7 21l1.6-7L2 9.3l7.1-.7z"
+            d="M9.5 16.2 5.3 12l1.4-1.4 2.8 2.8 7.8-7.8 1.4 1.4z"
             fill="currentColor"
           />
         </svg>
-        <span>Skills</span>
+        <span>Verify</span>
       </button>
     </nav>
 

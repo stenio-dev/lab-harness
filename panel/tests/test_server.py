@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -16,6 +17,7 @@ import pytest
 
 SERVER_MODULE_PATH = Path(__file__).resolve().parents[1] / "server.py"
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
+FAKE_AGY_PATH = Path(__file__).resolve().parent / "fake_agy.py"
 
 
 def _load_server_module():
@@ -118,6 +120,8 @@ def _running_server(
     *,
     verify_timeout: float = 10.0,
     max_output_chars: int = 65_536,
+    agy_cmd: list[str] | None = None,
+    heartbeat_interval: float = 15.0,
 ) -> Iterator[tuple[str, int]]:
     server = panel_server.create_server(
         host="127.0.0.1",
@@ -127,6 +131,8 @@ def _running_server(
         verify_timeout=verify_timeout,
         max_output_chars=max_output_chars,
         quiet=True,
+        agy_cmd=agy_cmd,
+        heartbeat_interval=heartbeat_interval,
     )
     host, port = server.server_address[:2]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -145,14 +151,82 @@ def _request(
     method: str,
     path: str,
     headers: dict[str, str] | None = None,
+    body: bytes | str | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     conn = http.client.HTTPConnection(host, port, timeout=10)
     try:
-        conn.request(method, path, headers=headers or {})
+        conn.request(method, path, body=body, headers=headers or {})
         resp = conn.getresponse()
-        body = resp.read()
+        data = resp.read()
         resp_headers = {k.lower(): v for k, v in resp.getheaders()}
-        return resp.status, resp_headers, body
+        return resp.status, resp_headers, data
+    finally:
+        conn.close()
+
+
+def _fake_agy_cmd() -> list[str]:
+    return [sys.executable, "-B", str(FAKE_AGY_PATH)]
+
+
+def _read_sse_until(
+    host: str,
+    port: int,
+    path: str,
+    stop_predicate,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 8.0,
+) -> tuple[dict[str, str], list[dict], list[str]]:
+    """Open an SSE connection and collect parsed events and comments until stop_predicate."""
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    events: list[dict] = []
+    comments: list[str] = []
+    try:
+        conn.request("GET", path, headers=headers or {})
+        resp = conn.getresponse()
+        assert resp.status == 200
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+
+        cur_id: str | None = None
+        cur_event: str | None = None
+        cur_data: list[str] = []
+        deadline = time.monotonic() + timeout
+
+        while time.monotonic() < deadline:
+            raw_line = resp.fp.readline()
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line.startswith(":"):
+                comments.append(line)
+                if stop_predicate(events, comments):
+                    break
+                continue
+            if line == "":
+                if cur_event is not None or cur_data:
+                    raw_payload = "\n".join(cur_data)
+                    parsed_data = json.loads(raw_payload) if raw_payload else {}
+                    events.append(
+                        {
+                            "id": cur_id,
+                            "event": cur_event or "message",
+                            "data": parsed_data,
+                        }
+                    )
+                    cur_id = None
+                    cur_event = None
+                    cur_data = []
+                    if stop_predicate(events, comments):
+                        break
+                continue
+            if line.startswith("id:"):
+                cur_id = line[3:].strip()
+            elif line.startswith("event:"):
+                cur_event = line[6:].strip()
+            elif line.startswith("data:"):
+                cur_data.append(line[5:].strip())
+
+        return resp_headers, events, comments
     finally:
         conn.close()
 
@@ -409,3 +483,471 @@ def test_static_assets_and_manifest(tmp_path: Path) -> None:
         manifest = json.loads(body_manifest)
         assert manifest["display"] == "standalone"
         assert manifest["start_url"] == "/"
+
+
+def test_security_headers_mime_types_and_no_innerhtml(tmp_path: Path) -> None:
+    repo = _create_fake_repo(tmp_path)
+    with _running_server(repo, agy_cmd=_fake_agy_cmd()) as (host, port):
+        st_html, hdr_html, body_html = _request(host, port, "GET", "/")
+        assert st_html == 200
+        assert hdr_html["x-content-type-options"] == "nosniff"
+        assert hdr_html["referrer-policy"] == "no-referrer"
+        csp = hdr_html["content-security-policy"]
+        assert "default-src 'self'" in csp
+        assert "script-src 'self'" in csp
+        assert "style-src 'self'" in csp
+        assert "connect-src 'self'" in csp
+        assert "manifest-src 'self'" in csp
+        assert "object-src 'none'" in csp
+        assert "base-uri 'none'" in csp
+        assert "frame-ancestors 'none'" not in csp
+        assert "x-frame-options" not in hdr_html
+        assert b'rel="manifest" href="/manifest.json" crossorigin="use-credentials"' in body_html
+        assert b'rel="icon" href="/icon.svg" type="image/svg+xml"' in body_html
+
+        st_svg, hdr_svg, body_svg = _request(host, port, "GET", "/icon.svg")
+        assert st_svg == 200
+        assert hdr_svg["content-type"] == "image/svg+xml"
+        assert b"<svg" in body_svg
+
+        st_manifest, hdr_manifest, body_manifest = _request(
+            host, port, "GET", "/manifest.json"
+        )
+        assert st_manifest == 200
+        assert "application/manifest+json" in hdr_manifest["content-type"]
+        manifest = json.loads(body_manifest)
+        assert manifest["icons"][0]["src"] == "/icon.svg"
+
+    app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in app_js
+
+    styles_css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    assert "[hidden] {\n  display: none !important;\n}" in styles_css
+    assert "color-scheme: light;" in styles_css
+    assert "color-scheme: dark;" in styles_css
+
+
+def test_chat_state_initial_contract(tmp_path: Path) -> None:
+    repo = _create_fake_repo(tmp_path)
+    with _running_server(repo, agy_cmd=_fake_agy_cmd()) as (host, port):
+        status, _, body = _request(host, port, "GET", "/api/chat/state")
+        assert status == 200
+        data = json.loads(body)
+
+        assert data["status"] == "idle"
+        assert data["agy_available"] is True
+        assert data["conversation_id"] is None
+        assert data["orbit_nodes"] == []
+        assert data["history"] == []
+
+        skills = {s["name"]: s for s in data["skills"]}
+        assert set(skills) == {"ask-matt", "frontend-ui"}
+        assert skills["frontend-ui"]["kind"] == "skill"
+        assert skills["frontend-ui"]["manual_only"] is False
+        assert skills["ask-matt"]["kind"] == "skill"
+        assert skills["ask-matt"]["manual_only"] is True
+
+
+def test_chat_csrf_and_origin_validation_on_send_and_stop(tmp_path: Path) -> None:
+    repo = _create_fake_repo(tmp_path)
+    payload = json.dumps({"message": "Ola"}).encode("utf-8")
+
+    with _running_server(repo, agy_cmd=_fake_agy_cmd()) as (host, port):
+        for route in ("/api/chat/send", "/api/chat/stop"):
+            # Missing X-Harness-UI
+            st_no_hdr, _, _ = _request(host, port, "POST", route, body=payload)
+            assert st_no_hdr == 403
+
+            # Bad X-Harness-UI
+            st_bad_hdr, _, _ = _request(
+                host, port, "POST", route, headers={"X-Harness-UI": "nope"}, body=payload
+            )
+            assert st_bad_hdr == 403
+
+            # Cross-origin
+            st_bad_origin, _, _ = _request(
+                host,
+                port,
+                "POST",
+                route,
+                headers={"X-Harness-UI": "1", "Origin": "https://attacker.example"},
+                body=payload,
+            )
+            assert st_bad_origin == 403
+
+            # Null origin
+            st_null_origin, _, _ = _request(
+                host,
+                port,
+                "POST",
+                route,
+                headers={"X-Harness-UI": "1", "Origin": "null"},
+                body=payload,
+            )
+            assert st_null_origin == 403
+
+        # Valid forwarded Codespaces host on /api/chat/stop
+        st_stop_ok, _, body_stop = _request(
+            host,
+            port,
+            "POST",
+            "/api/chat/stop",
+            headers={
+                "X-Harness-UI": "1",
+                "X-Forwarded-Host": "demo-8000.app.github.dev",
+                "Origin": "https://demo-8000.app.github.dev",
+            },
+        )
+        assert st_stop_ok == 200
+        assert json.loads(body_stop)["stopped"] is False
+
+
+def test_chat_send_validation_and_conflict(tmp_path: Path) -> None:
+    repo = _create_fake_repo(tmp_path)
+    headers = {"X-Harness-UI": "1", "Content-Type": "application/json"}
+
+    with _running_server(repo, agy_cmd=_fake_agy_cmd()) as (host, port):
+        # Empty body -> 400
+        st, _, _ = _request(host, port, "POST", "/api/chat/send", headers=headers, body=b"")
+        assert st == 400
+
+        # Invalid JSON -> 400
+        st, _, _ = _request(
+            host, port, "POST", "/api/chat/send", headers=headers, body=b"{bad json"
+        )
+        assert st == 400
+
+        # Empty / whitespace message -> 400
+        st, _, _ = _request(
+            host,
+            port,
+            "POST",
+            "/api/chat/send",
+            headers=headers,
+            body=json.dumps({"message": "   "}).encode("utf-8"),
+        )
+        assert st == 400
+
+        # Oversized payload (> 16 KB) -> 400
+        big_payload = json.dumps({"message": "X" * 17_000}).encode("utf-8")
+        st, _, _ = _request(
+            host, port, "POST", "/api/chat/send", headers=headers, body=big_payload
+        )
+        assert st == 400
+
+        # Invalid conversation_id (flag injection attempt) -> 400
+        bad_conv = json.dumps(
+            {"message": "Ola", "conversation_id": "--dangerously-skip-permissions"}
+        ).encode("utf-8")
+        st, _, _ = _request(
+            host, port, "POST", "/api/chat/send", headers=headers, body=bad_conv
+        )
+        assert st == 400
+
+        # Concurrent turn -> 409 Conflict
+        st1, _, body1 = _request(
+            host,
+            port,
+            "POST",
+            "/api/chat/send",
+            headers=headers,
+            body=json.dumps({"message": "[SLOW] rodar tarefa"}).encode("utf-8"),
+        )
+        assert st1 == 202
+        assert json.loads(body1)["run_id"]
+
+        st2, _, body2 = _request(
+            host,
+            port,
+            "POST",
+            "/api/chat/send",
+            headers=headers,
+            body=json.dumps({"message": "segunda mensagem"}).encode("utf-8"),
+        )
+        assert st2 == 409
+        assert "execucao" in json.loads(body2)["error"]
+
+        # Cleanup active slow turn
+        st_stop, _, _ = _request(
+            host, port, "POST", "/api/chat/stop", headers={"X-Harness-UI": "1"}
+        )
+        assert st_stop == 200
+
+
+def test_chat_sse_full_flow_orbit_and_resume(tmp_path: Path) -> None:
+    repo = _create_fake_repo(tmp_path)
+    headers = {"X-Harness-UI": "1", "Content-Type": "application/json"}
+
+    with _running_server(repo, agy_cmd=_fake_agy_cmd(), heartbeat_interval=0.2) as (
+        host,
+        port,
+    ):
+        collected: dict = {}
+
+        def _consume_sse() -> None:
+            sse_headers, events, comments = _read_sse_until(
+                host,
+                port,
+                "/api/chat/stream",
+                lambda evs, _: any(e["event"] == "result" for e in evs),
+                timeout=8.0,
+            )
+            collected["headers"] = sse_headers
+            collected["events"] = events
+            collected["comments"] = comments
+
+        sse_thread = threading.Thread(target=_consume_sse, daemon=True)
+        sse_thread.start()
+        time.sleep(0.1)
+
+        st_send, _, body_send = _request(
+            host,
+            port,
+            "POST",
+            "/api/chat/send",
+            headers=headers,
+            body=json.dumps({"message": "Analise o painel"}).encode("utf-8"),
+        )
+        assert st_send == 202
+        send_data = json.loads(body_send)
+        assert send_data["status"] == "running"
+
+        sse_thread.join(timeout=8.0)
+        assert not sse_thread.is_alive()
+
+        sse_hdrs = collected["headers"]
+        assert "text/event-stream" in sse_hdrs["content-type"]
+        assert sse_hdrs["cache-control"] == "no-cache"
+        assert sse_hdrs["x-accel-buffering"] == "no"
+
+        events = collected["events"]
+        ev_names = [e["event"] for e in events]
+        assert "session" in ev_names
+        assert "text_delta" in ev_names
+        assert "orbit" in ev_names
+        assert "result" in ev_names
+
+        full_text = "".join(
+            e["data"]["text"] for e in events if e["event"] == "text_delta"
+        )
+        assert full_text == "Ola fabrica operacional!\n"
+
+        orbit_events = [e["data"] for e in events if e["event"] == "orbit"]
+        assert any(
+            o["kind"] == "skill"
+            and o["name"] == "frontend-ui"
+            and o["summary"] == "Consultando skill frontend-ui"
+            for o in orbit_events
+        )
+        assert any(
+            o["kind"] == "tool"
+            and o["name"] == "read"
+            and "panel/server.py" in o["summary"]
+            for o in orbit_events
+        )
+        assert any(
+            o["kind"] == "tool"
+            and o["name"] == "bash"
+            and "verify.sh" in o["summary"]
+            for o in orbit_events
+        )
+        assert any(
+            o["kind"] == "subagent" and "Codebase Researcher" in o["name"]
+            for o in orbit_events
+        )
+
+        result_ev = next(e["data"] for e in events if e["event"] == "result")
+        assert result_ev["status"] == "ok"
+        assert result_ev["conversation_id"] == "conv-fake-0001"
+        assert result_ev["duration_ms"] == 420
+        assert result_ev["usage"]["total_tokens"] == 144
+
+        # Verify Last-Event-ID replay + heartbeat ping
+        first_id = events[0]["id"]
+        _, replay_evs, replay_comments = _read_sse_until(
+            host,
+            port,
+            "/api/chat/stream",
+            lambda _, comms: any(": ping" in c for c in comms),
+            headers={"Last-Event-ID": str(first_id)},
+            timeout=3.0,
+        )
+        assert any(e["event"] == "result" for e in replay_evs)
+        assert any(": ping" in c for c in replay_comments)
+
+        # Second turn resumes conversation_id automatically
+        st_state, _, body_state = _request(host, port, "GET", "/api/chat/state")
+        assert st_state == 200
+        state_data = json.loads(body_state)
+        assert state_data["conversation_id"] == "conv-fake-0001"
+        assert len(state_data["history"]) == 2
+        assert state_data["history"][1]["text"] == "Ola fabrica operacional!\n"
+
+        # Send a second turn and verify --resume was passed
+        collected2: dict = {}
+
+        def _consume_turn2() -> None:
+            _, evs2, _ = _read_sse_until(
+                host,
+                port,
+                "/api/chat/stream",
+                lambda evs, _: any(e["event"] == "result" for e in evs),
+                timeout=8.0,
+            )
+            collected2["events"] = evs2
+
+        t2 = threading.Thread(target=_consume_turn2, daemon=True)
+        t2.start()
+        time.sleep(0.1)
+
+        st_send2, _, _ = _request(
+            host,
+            port,
+            "POST",
+            "/api/chat/send",
+            headers=headers,
+            body=json.dumps({"message": "Continuar"}).encode("utf-8"),
+        )
+        assert st_send2 == 202
+        t2.join(timeout=8.0)
+        turn2_text = "".join(
+            e["data"]["text"]
+            for e in collected2["events"]
+            if e["event"] == "text_delta"
+        )
+        assert "[resumed:conv-fake-0001]" in turn2_text
+
+
+def test_chat_stop_kills_process_and_releases_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _create_fake_repo(tmp_path)
+    pid_file = tmp_path / "fake_agy.pid"
+    monkeypatch.setenv("FAKE_AGY_PID_FILE", str(pid_file))
+    headers = {"X-Harness-UI": "1", "Content-Type": "application/json"}
+
+    with _running_server(repo, agy_cmd=_fake_agy_cmd()) as (host, port):
+        st_send, _, _ = _request(
+            host,
+            port,
+            "POST",
+            "/api/chat/send",
+            headers=headers,
+            body=json.dumps({"message": "[SLOW] aguardar cancelamento"}).encode("utf-8"),
+        )
+        assert st_send == 202
+
+        # Wait until child process writes its PID
+        deadline = time.monotonic() + 3.0
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert pid_file.exists()
+        child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+
+        st_stop, _, body_stop = _request(
+            host, port, "POST", "/api/chat/stop", headers={"X-Harness-UI": "1"}
+        )
+        assert st_stop == 200
+        stop_data = json.loads(body_stop)
+        assert stop_data["stopped"] is True
+        assert stop_data["status"] == "idle"
+
+        # Process must no longer be alive
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+
+        # Lock is released: a new turn can start immediately
+        st_next, _, _ = _request(
+            host,
+            port,
+            "POST",
+            "/api/chat/send",
+            headers=headers,
+            body=json.dumps({"message": "Novo turno apos parada"}).encode("utf-8"),
+        )
+        assert st_next == 202
+
+
+def test_chat_crash_non_json_and_sensitive_redaction(tmp_path: Path) -> None:
+    repo = _create_fake_repo(tmp_path)
+    headers = {"X-Harness-UI": "1", "Content-Type": "application/json"}
+
+    with _running_server(repo, agy_cmd=_fake_agy_cmd()) as (host, port):
+        # 1. Crash with non-JSON stdout and secret in stderr
+        crash_bucket: dict = {}
+
+        def _watch_crash() -> None:
+            _, evs, _ = _read_sse_until(
+                host,
+                port,
+                "/api/chat/stream",
+                lambda evs, _: any(e["event"] == "result" for e in evs),
+                timeout=8.0,
+            )
+            crash_bucket["events"] = evs
+
+        t_crash = threading.Thread(target=_watch_crash, daemon=True)
+        t_crash.start()
+        time.sleep(0.1)
+
+        st_crash, _, _ = _request(
+            host,
+            port,
+            "POST",
+            "/api/chat/send",
+            headers=headers,
+            body=json.dumps({"message": "[CRASH] simular erro"}).encode("utf-8"),
+        )
+        assert st_crash == 202
+        t_crash.join(timeout=8.0)
+
+        err_events = [
+            e["data"] for e in crash_bucket["events"] if e["event"] == "error"
+        ]
+        res_events = [
+            e["data"] for e in crash_bucket["events"] if e["event"] == "result"
+        ]
+        assert err_events
+        assert "secret_abc_999999" not in err_events[0]["message"]
+        assert "Traceback" not in err_events[0]["message"]
+        assert res_events[0]["status"] == "error"
+
+        # 2. Sensitive path & Bearer token redaction in orbit summaries
+        sens_bucket: dict = {}
+
+        def _watch_sensitive() -> None:
+            _, evs, _ = _read_sse_until(
+                host,
+                port,
+                "/api/chat/stream",
+                lambda evs, _: any(e["event"] == "result" for e in evs),
+                timeout=8.0,
+            )
+            sens_bucket["events"] = evs
+
+        t_sens = threading.Thread(target=_watch_sensitive, daemon=True)
+        t_sens.start()
+        time.sleep(0.1)
+
+        st_sens, _, _ = _request(
+            host,
+            port,
+            "POST",
+            "/api/chat/send",
+            headers=headers,
+            body=json.dumps({"message": "[SENSITIVE] testar redacao"}).encode("utf-8"),
+        )
+        assert st_sens == 202
+        t_sens.join(timeout=8.0)
+
+        orbit_summaries = [
+            e["data"]["summary"]
+            for e in sens_bucket["events"]
+            if e["event"] == "orbit"
+        ]
+        assert orbit_summaries
+        for summary in orbit_summaries:
+            assert ".env" not in summary
+            assert "secret_token_xyz" not in summary
+        assert any("[arquivo sensivel]" in s for s in orbit_summaries)
+        assert any("[redigido]" in s for s in orbit_summaries)

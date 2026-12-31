@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="lab-harness">
+  <rect width="128" height="128" rx="28" fill="#0f766e"/>
+  <circle cx="64" cy="64" r="44" fill="none" stroke="#99f6e4" stroke-width="3" stroke-dasharray="8 6" opacity="0.75"/>
+  <circle cx="104" cy="46" r="7" fill="#5eead4"/>
+  <circle cx="26" cy="84" r="6" fill="#ccfbf1"/>
+  <path d="M40 38h14v20h20V38h14v52H74V70H54v20H40z" fill="#ffffff"/>
+</svg>
