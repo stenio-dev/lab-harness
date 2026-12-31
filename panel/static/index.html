@@ -182,6 +182,16 @@
             </div>
 
             <div
+              class="fabrica-apps-bar"
+              id="fabrica-apps-bar"
+              aria-label="Apps prontos para preview"
+              hidden
+            >
+              <span class="fabrica-apps-label">Apps:</span>
+              <div class="fabrica-apps-list" id="fabrica-apps-list"></div>
+            </div>
+
+            <div
               id="chat-error-banner"
               class="alert alert-error chat-error-banner"
               role="alert"
@@ -402,7 +412,8 @@
 
           <div class="subblock">
             <h3 class="subblock-title">Apps em <code>apps/</code></h3>
-            <div class="chip-list" id="apps-list"></div>
+            <div id="apps-preview-notice" class="meta-bar" hidden></div>
+            <div class="apps-grid" id="apps-list"></div>
           </div>
 
           <div class="subblock">

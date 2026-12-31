@@ -16,13 +16,18 @@ Na raiz do repositorio:
 python3 -B panel/server.py
 ```
 
-O servidor sobe por padrao em `http://127.0.0.1:8000`. Voce pode alterar o bind
-com `--host` e `--port`:
+O servidor sobe por padrao em `http://127.0.0.1:8000` junto com um servidor
+estatico de preview isolado (read-only) para apps gerados em `apps/<slug>/` na
+porta `127.0.0.1:8080`. Voce pode ajustar com `--host`, `--port`,
+`--preview-port` ou `HARNESS_PREVIEW_PORT`:
 
 ```bash
-python3 -B panel/server.py --host 127.0.0.1 --port 8000
+python3 -B panel/server.py --host 127.0.0.1 --port 8000 --preview-port 8080
 ```
 
+> Use `--preview-port -1` (ou `HARNESS_PREVIEW_PORT=off`) para desativar o
+> servidor de preview. Se a porta de preview ja estiver ocupada, o painel
+> principal sobe normalmente com `preview_enabled: false`.
 > Use `python3 -B` para evitar gravar `__pycache__` no workspace.
 
 ### Testando sem gastar cota real (simulador NDJSON)
@@ -60,10 +65,19 @@ A ponte (`panel/agent_bridge.py`) usa o contrato real observado no binario
 
 ## Seguranca no GitHub Codespaces
 
-- Na aba **Portas (Ports)** do Codespaces, mantenha a porta **`8000`** sempre
-  como **`Private`** (nunca altere para `Public`).
-- Com a porta `Private`, apenas sua conta GitHub autenticada consegue abrir a
-  URL encaminhada (`https://<seu-codespace>-8000.app.github.dev`).
+- Na aba **Portas (Ports)** do Codespaces, mantenha **ambas** as portas
+  **`8000`** (painel/API) e **`8080`** (preview isolado de `apps/`) sempre como
+  **`Private`** (nunca altere nenhuma delas para `Public`).
+- Com as portas em `Private`, apenas sua conta GitHub autenticada consegue abrir
+  as URLs encaminhadas (`https://<seu-codespace>-8000.app.github.dev` e
+  `https://<seu-codespace>-8080.app.github.dev/<slug>/`).
+- **Isolacao de origem do preview (`panel/preview_server.py`)**: apps estaticos
+  gerados em `apps/` sao servidos em uma porta/origem separada da API da
+  Fabrica, somente `GET`/`HEAD` (read-only), sem listagem de diretorios, com
+  validacao estrita de slug, `Path.resolve()` + `is_relative_to(apps/)`,
+  bloqueio de symlinks externos, dotfiles e arquivos sensiveis (`.env*`,
+  `*.pem`, `*.key`, `*secret*`, `*credentials*`, `*.db`, `*.sqlite*`), e
+  derivacao segura de URL (sem open redirect por `Host` arbitrario).
 - **Nunca usa `--dangerously-skip-permissions`**: o `agy` roda sempre no modo
   de permissoes seguro do ambiente (ex.: `proceed-in-sandbox`), respeitando o
   sandbox de terminal e os hooks do workspace.
@@ -99,7 +113,10 @@ A ponte (`panel/agent_bridge.py`) usa o contrato real observado no binario
 - `POST /api/chat/stop` — Encerra o subprocesso do turno ativo (`terminate()` /
   `kill()`) e libera o lock (requer `X-Harness-UI: 1`)
 - `GET /api/status` — Branch atual, `git status -sb`, ultimos 5 commits, apps e
-  skills
+  skills (inclui resumo de preview)
+- `GET /api/apps` — Lista apps prontos em `apps/<slug>/` (com `index.html`),
+  estado do servidor de preview (`preview_enabled`, `preview_port`) e URL
+  segura derivada para a origem isolada de preview (`8080`)
 - `GET /api/docs` — Lista documentos permitidos
 - `GET /api/doc?path=...` — Le o conteudo de um documento permitido
 - `POST /api/verify` — Executa `./scripts/verify.sh` (requer `X-Harness-UI: 1`)

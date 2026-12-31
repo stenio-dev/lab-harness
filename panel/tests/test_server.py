@@ -4,6 +4,7 @@ import http.client
 import importlib.util
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
@@ -122,6 +123,7 @@ def _running_server(
     max_output_chars: int = 65_536,
     agy_cmd: list[str] | None = None,
     heartbeat_interval: float = 15.0,
+    preview_port: int | None = 0,
 ) -> Iterator[tuple[str, int]]:
     server = panel_server.create_server(
         host="127.0.0.1",
@@ -133,6 +135,7 @@ def _running_server(
         quiet=True,
         agy_cmd=agy_cmd,
         heartbeat_interval=heartbeat_interval,
+        preview_port=preview_port,
     )
     host, port = server.server_address[:2]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -951,3 +954,232 @@ def test_chat_crash_non_json_and_sensitive_redaction(tmp_path: Path) -> None:
             assert "secret_token_xyz" not in summary
         assert any("[arquivo sensivel]" in s for s in orbit_summaries)
         assert any("[redigido]" in s for s in orbit_summaries)
+
+
+def test_preview_server_serves_static_redirect_and_blocks_unsafe(tmp_path: Path) -> None:
+    repo = _create_fake_repo(tmp_path)
+    app_dir = repo / "apps" / "demo-app"
+    (app_dir / "index.html").write_text(
+        "<!doctype html><h1>Demo App</h1><script src='./app.js'></script>",
+        encoding="utf-8",
+    )
+    (app_dir / "app.js").write_text("console.log('ok');\n", encoding="utf-8")
+    (app_dir / "styles.css").write_text("body { color: #111; }\n", encoding="utf-8")
+    (app_dir / "sub").mkdir()
+    (app_dir / "sub" / "nested.txt").write_text("nested ok\n", encoding="utf-8")
+
+    # Sensitive & hidden files that must never be served
+    (app_dir / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (app_dir / ".env.local").write_text("SECRET=2\n", encoding="utf-8")
+    (app_dir / ".hidden").write_text("hidden\n", encoding="utf-8")
+    (app_dir / "cert.pem").write_text("CERT\n", encoding="utf-8")
+    (app_dir / "private.key").write_text("KEY\n", encoding="utf-8")
+    (app_dir / "my-secret.txt").write_text("SECRET\n", encoding="utf-8")
+    (app_dir / "credentials.json").write_text("{}\n", encoding="utf-8")
+    (app_dir / "local.db").write_bytes(b"sqlite")
+    (app_dir / "app.sqlite3").write_bytes(b"sqlite3")
+
+    # External symlinks
+    outside_dir = tmp_path / "outside-app"
+    outside_dir.mkdir()
+    (outside_dir / "index.html").write_text("<h1>Outside</h1>", encoding="utf-8")
+    (repo / "apps" / "escaped-app").symlink_to(outside_dir)
+
+    outside_file = tmp_path / "outside-secret.txt"
+    outside_file.write_text("top-secret\n", encoding="utf-8")
+    (app_dir / "leak.txt").symlink_to(outside_file)
+
+    with _running_server(repo, agy_cmd=_fake_agy_cmd(), preview_port=0) as (host, port):
+        st_apps, _, body_apps = _request(host, port, "GET", "/api/apps")
+        assert st_apps == 200
+        apps_payload = json.loads(body_apps)
+        assert apps_payload["preview_enabled"] is True
+        preview_port = apps_payload["preview_port"]
+        assert isinstance(preview_port, int) and preview_port > 0
+
+        # Redirect /<slug> -> /<slug>/
+        st_redir, hdr_redir, body_redir = _request(host, preview_port, "GET", "/demo-app")
+        assert st_redir == 301
+        assert hdr_redir["location"] == "/demo-app/"
+        assert hdr_redir["x-content-type-options"] == "nosniff"
+        assert hdr_redir["referrer-policy"] == "no-referrer"
+        assert hdr_redir["cache-control"] == "no-store"
+        assert body_redir == b""
+
+        # Serve index.html, app.js, styles.css and nested asset
+        st_idx, hdr_idx, body_idx = _request(host, preview_port, "GET", "/demo-app/")
+        assert st_idx == 200
+        assert "text/html" in hdr_idx["content-type"]
+        assert hdr_idx["x-content-type-options"] == "nosniff"
+        assert hdr_idx["referrer-policy"] == "no-referrer"
+        assert hdr_idx["cache-control"] == "no-store"
+        assert b"Demo App" in body_idx
+
+        st_head, hdr_head, body_head = _request(host, preview_port, "HEAD", "/demo-app/")
+        assert st_head == 200
+        assert "text/html" in hdr_head["content-type"]
+        assert body_head == b""
+
+        st_js, hdr_js, body_js = _request(host, preview_port, "GET", "/demo-app/app.js")
+        assert st_js == 200
+        assert "javascript" in hdr_js["content-type"]
+        assert b"console.log" in body_js
+
+        st_css, hdr_css, _ = _request(host, preview_port, "GET", "/demo-app/styles.css")
+        assert st_css == 200
+        assert "text/css" in hdr_css["content-type"]
+
+        st_nested, _, body_nested = _request(
+            host, preview_port, "GET", "/demo-app/sub/nested.txt"
+        )
+        assert st_nested == 200
+        assert b"nested ok" in body_nested
+
+        # Directory listing blocked
+        st_root, _, _ = _request(host, preview_port, "GET", "/")
+        assert st_root in (403, 404)
+        st_subdir, _, _ = _request(host, preview_port, "GET", "/demo-app/sub/")
+        assert st_subdir in (403, 404)
+
+        # Traversal, external symlinks, dotfiles, and sensitive files blocked
+        blocked_paths = [
+            "/../AGENTS.md",
+            "/demo-app/../../AGENTS.md",
+            "/demo-app/%2e%2e/AGENTS.md",
+            "/escaped-app/",
+            "/demo-app/leak.txt",
+            "/demo-app/.env",
+            "/demo-app/.env.local",
+            "/demo-app/.hidden",
+            "/demo-app/cert.pem",
+            "/demo-app/private.key",
+            "/demo-app/my-secret.txt",
+            "/demo-app/credentials.json",
+            "/demo-app/local.db",
+            "/demo-app/app.sqlite3",
+        ]
+        for bad_path in blocked_paths:
+            st_bad, _, _ = _request(host, preview_port, "GET", bad_path)
+            assert st_bad in (403, 404), f"Expected 403/404 for {bad_path}, got {st_bad}"
+
+        # POST denied with 405 Method Not Allowed
+        st_post, hdr_post, _ = _request(host, preview_port, "POST", "/demo-app/")
+        assert st_post == 405
+        assert "GET" in hdr_post.get("allow", "")
+
+
+def test_api_apps_listing_and_safe_url_derivation(tmp_path: Path) -> None:
+    repo = _create_fake_repo(tmp_path)
+    (repo / "apps" / "demo-app" / "index.html").write_text(
+        "<!doctype html><h1>Demo</h1>", encoding="utf-8"
+    )
+    # second-app has NO index.html, so it should not appear in /api/apps
+    outside_dir = tmp_path / "ext-app"
+    outside_dir.mkdir()
+    (outside_dir / "index.html").write_text("<h1>Ext</h1>", encoding="utf-8")
+    (repo / "apps" / "ext-link").symlink_to(outside_dir)
+
+    with _running_server(repo, agy_cmd=_fake_agy_cmd(), preview_port=0) as (host, port):
+        # 1. Default local 127.0.0.1:<panel_port>
+        st_local, _, body_local = _request(host, port, "GET", "/api/apps")
+        assert st_local == 200
+        data_local = json.loads(body_local)
+        preview_port = data_local["preview_port"]
+        assert data_local["preview_enabled"] is True
+        assert [a["slug"] for a in data_local["apps"]] == ["demo-app"]
+        app_entry = data_local["apps"][0]
+        assert app_entry["url"] == f"http://127.0.0.1:{preview_port}/demo-app/"
+        assert app_entry["updated_at"].endswith("Z")
+
+        # 2. localhost:<panel_port>
+        st_lh, _, body_lh = _request(
+            host, port, "GET", "/api/apps", headers={"Host": f"localhost:{port}"}
+        )
+        assert st_lh == 200
+        assert (
+            json.loads(body_lh)["apps"][0]["url"]
+            == f"http://localhost:{preview_port}/demo-app/"
+        )
+
+        # 3. GitHub Codespaces forwarded host
+        st_cs, _, body_cs = _request(
+            host,
+            port,
+            "GET",
+            "/api/apps",
+            headers={"X-Forwarded-Host": f"my-space-{port}.app.github.dev"},
+        )
+        assert st_cs == 200
+        assert (
+            json.loads(body_cs)["apps"][0]["url"]
+            == f"https://my-space-{preview_port}.app.github.dev/demo-app/"
+        )
+
+        # 4. Untrusted Host -> url: None (no open redirect)
+        st_evil, _, body_evil = _request(
+            host, port, "GET", "/api/apps", headers={"Host": "evil.example"}
+        )
+        assert st_evil == 200
+        evil_app = json.loads(body_evil)["apps"][0]
+        assert evil_app["url"] is None
+        assert evil_app["url_reason"]
+
+        # 5. Spoofed X-Forwarded-Host -> url: None
+        st_spoof, _, body_spoof = _request(
+            host,
+            port,
+            "GET",
+            "/api/apps",
+            headers={"X-Forwarded-Host": "evil.example"},
+        )
+        assert st_spoof == 200
+        assert json.loads(body_spoof)["apps"][0]["url"] is None
+
+        # 6. Mismatched Codespaces port -> url: None
+        st_bad_port, _, body_bad_port = _request(
+            host,
+            port,
+            "GET",
+            "/api/apps",
+            headers={"X-Forwarded-Host": "my-space-9999.app.github.dev"},
+        )
+        assert st_bad_port == 200
+        assert json.loads(body_bad_port)["apps"][0]["url"] is None
+
+
+def test_preview_disabled_and_occupied_port_degrade_gracefully(tmp_path: Path) -> None:
+    repo = _create_fake_repo(tmp_path)
+    (repo / "apps" / "demo-app" / "index.html").write_text(
+        "<!doctype html><h1>Demo</h1>", encoding="utf-8"
+    )
+
+    # 1. Explicitly disabled via preview_port=None
+    with _running_server(repo, agy_cmd=_fake_agy_cmd(), preview_port=None) as (
+        host,
+        port,
+    ):
+        st, _, body = _request(host, port, "GET", "/api/apps")
+        assert st == 200
+        data = json.loads(body)
+        assert data["preview_enabled"] is False
+        assert data["preview_port"] is None
+        assert data["apps"][0]["slug"] == "demo-app"
+        assert data["apps"][0]["url"] is None
+
+    # 2. Occupied port must not crash main panel; preview_enabled becomes False
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    occupied_port = blocker.getsockname()[1]
+    try:
+        with _running_server(
+            repo, agy_cmd=_fake_agy_cmd(), preview_port=occupied_port
+        ) as (host, port):
+            st, _, body = _request(host, port, "GET", "/api/apps")
+            assert st == 200
+            data = json.loads(body)
+            assert data["preview_enabled"] is False
+            assert data["preview_port"] is None
+            assert data["preview_note"]
+    finally:
+        blocker.close()

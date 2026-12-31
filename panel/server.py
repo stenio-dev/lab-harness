@@ -7,6 +7,7 @@ import argparse
 import importlib.util
 import json
 import mimetypes
+import os
 import queue
 import re
 import subprocess
@@ -20,38 +21,40 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 
-def _import_agent_bridge():
-    """Import sibling agent_bridge.py reliably under CLI, package, or importlib loading."""
+def _import_sibling(module_basename: str, fallback_module_name: str):
+    """Import a sibling panel module reliably under CLI, package, or importlib loading."""
     try:
-        from panel import agent_bridge as mod  # type: ignore[import-not-found]
-        return mod
+        return __import__(f"panel.{module_basename}", fromlist=[module_basename])
     except ImportError:
         pass
     try:
-        import agent_bridge as mod  # type: ignore[import-not-found]
-        return mod
+        return __import__(module_basename)
     except ImportError:
         pass
 
-    module_name = "harness_panel_agent_bridge"
-    existing = sys.modules.get(module_name)
+    existing = sys.modules.get(fallback_module_name)
     if existing is not None:
         return existing
-    bridge_path = Path(__file__).resolve().parent / "agent_bridge.py"
-    spec = importlib.util.spec_from_file_location(module_name, bridge_path)
+    mod_path = Path(__file__).resolve().parent / f"{module_basename}.py"
+    spec = importlib.util.spec_from_file_location(fallback_module_name, mod_path)
     if spec is None or spec.loader is None:  # pragma: no cover
-        raise ImportError(f"Cannot load {bridge_path}")
+        raise ImportError(f"Cannot load {mod_path}")
     mod = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = mod
+    sys.modules[fallback_module_name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-_bridge_mod = _import_agent_bridge()
+_bridge_mod = _import_sibling("agent_bridge", "harness_panel_agent_bridge")
 AgentBridge = _bridge_mod.AgentBridge
 AgentBridgeError = _bridge_mod.AgentBridgeError
 DEFAULT_HEARTBEAT_SECONDS = _bridge_mod.DEFAULT_HEARTBEAT_SECONDS
 MAX_CHAT_BODY_BYTES = _bridge_mod.MAX_CHAT_BODY_BYTES
+
+_preview_mod = _import_sibling("preview_server", "harness_panel_preview_server")
+DEFAULT_PREVIEW_PORT = _preview_mod.DEFAULT_PREVIEW_PORT
+PreviewServerController = _preview_mod.PreviewServerController
+list_previewable_apps = _preview_mod.list_previewable_apps
 
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
@@ -255,6 +258,8 @@ class HarnessPanelService:
         max_doc_bytes: int = DEFAULT_MAX_DOC_BYTES,
         agy_cmd: list[str] | tuple[str, ...] | None = None,
         heartbeat_interval: float = DEFAULT_HEARTBEAT_SECONDS,
+        preview_port: int | None = None,
+        quiet: bool = False,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self.static_dir = (
@@ -265,6 +270,7 @@ class HarnessPanelService:
         self.verify_timeout = verify_timeout
         self.max_output_chars = max_output_chars
         self.max_doc_bytes = max_doc_bytes
+        self.panel_port: int = DEFAULT_PORT
         self._verify_lock = threading.Lock()
         self.bridge = AgentBridge(
             repo_root=self.repo_root,
@@ -272,9 +278,15 @@ class HarnessPanelService:
             agy_cmd=agy_cmd,
             heartbeat_interval=heartbeat_interval,
         )
+        self.preview = PreviewServerController(
+            repo_root=self.repo_root,
+            preview_port=preview_port,
+            quiet=quiet,
+        )
 
     def close(self) -> None:
         self.bridge.close()
+        self.preview.close()
 
     def _run_git(self, args: list[str], timeout: float = 5.0) -> tuple[int, str]:
         try:
@@ -325,7 +337,31 @@ class HarnessPanelService:
             skills.append(parsed)
         return skills
 
-    def get_status(self) -> dict[str, Any]:
+    def get_apps(
+        self,
+        host_header: str | None = None,
+        forwarded_host_header: str | None = None,
+    ) -> dict[str, Any]:
+        apps = list_previewable_apps(
+            self.repo_root,
+            preview_enabled=bool(self.preview.enabled),
+            preview_port=self.preview.port,
+            panel_port=self.panel_port,
+            host_header=host_header,
+            forwarded_host_header=forwarded_host_header,
+        )
+        return {
+            "preview_enabled": bool(self.preview.enabled),
+            "preview_port": self.preview.port,
+            "preview_note": self.preview.error,
+            "apps": apps,
+        }
+
+    def get_status(
+        self,
+        host_header: str | None = None,
+        forwarded_host_header: str | None = None,
+    ) -> dict[str, Any]:
         rc_branch, out_branch = self._run_git(["branch", "--show-current"])
         branch = out_branch.strip() if rc_branch == 0 else ""
         if not branch:
@@ -352,6 +388,10 @@ class HarnessPanelService:
                     }
                 )
 
+        apps_payload = self.get_apps(
+            host_header=host_header,
+            forwarded_host_header=forwarded_host_header,
+        )
         return {
             "repo": self.repo_root.name,
             "branch": branch,
@@ -360,6 +400,10 @@ class HarnessPanelService:
             "git_status_lines": git_status_lines,
             "commits": commits,
             "apps": self.list_apps(),
+            "preview_enabled": apps_payload["preview_enabled"],
+            "preview_port": apps_payload["preview_port"],
+            "preview_note": apps_payload["preview_note"],
+            "preview_apps": apps_payload["apps"],
             "skills": self.list_skills(),
         }
 
@@ -675,7 +719,23 @@ def create_handler_class(service: HarnessPanelService, quiet: bool = False):
 
             try:
                 if route == "/api/status":
-                    self._send_json(HTTPStatus.OK, service.get_status())
+                    self._send_json(
+                        HTTPStatus.OK,
+                        service.get_status(
+                            host_header=self.headers.get("Host"),
+                            forwarded_host_header=self.headers.get("X-Forwarded-Host"),
+                        ),
+                    )
+                    return
+
+                if route == "/api/apps":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        service.get_apps(
+                            host_header=self.headers.get("Host"),
+                            forwarded_host_header=self.headers.get("X-Forwarded-Host"),
+                        ),
+                    )
                     return
 
                 if route == "/api/docs":
@@ -815,6 +875,7 @@ def create_server(
     quiet: bool = False,
     agy_cmd: list[str] | tuple[str, ...] | None = None,
     heartbeat_interval: float = DEFAULT_HEARTBEAT_SECONDS,
+    preview_port: int | None = DEFAULT_PREVIEW_PORT,
 ) -> ThreadingHTTPServer:
     """Create a configured ThreadingHTTPServer instance."""
     resolved_root = (
@@ -829,9 +890,26 @@ def create_server(
         max_output_chars=max_output_chars,
         agy_cmd=agy_cmd,
         heartbeat_interval=heartbeat_interval,
+        preview_port=preview_port,
+        quiet=quiet,
     )
     handler_cls = create_handler_class(service, quiet=quiet)
-    return HarnessHTTPServer((host, port), handler_cls, panel_service=service)
+    server = HarnessHTTPServer((host, port), handler_cls, panel_service=service)
+    service.panel_port = int(server.server_address[1])
+    return server
+
+
+def _default_preview_port_from_env() -> int | None:
+    raw = os.environ.get("HARNESS_PREVIEW_PORT", "").strip().lower()
+    if not raw:
+        return DEFAULT_PREVIEW_PORT
+    if raw in ("none", "off", "false", "disabled", "-1"):
+        return None
+    try:
+        parsed = int(raw)
+        return parsed if parsed >= 0 else None
+    except ValueError:
+        return DEFAULT_PREVIEW_PORT
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -849,14 +927,37 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_PORT,
         help=f"Porta HTTP (padrao: {DEFAULT_PORT})",
     )
+    parser.add_argument(
+        "--preview-port",
+        type=int,
+        default=_default_preview_port_from_env(),
+        help=(
+            "Porta HTTP isolada (127.0.0.1) para preview read-only de apps/ "
+            f"(padrao: {DEFAULT_PREVIEW_PORT} ou HARNESS_PREVIEW_PORT; use -1 para desativar)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    server = create_server(host=args.host, port=args.port)
+    preview_port = (
+        None
+        if args.preview_port is not None and args.preview_port < 0
+        else args.preview_port
+    )
+    server = create_server(
+        host=args.host,
+        port=args.port,
+        preview_port=preview_port,
+    )
     bound_host, bound_port = server.server_address[:2]
     print(f"lab-harness panel em http://{bound_host}:{bound_port}")
+    preview = getattr(server, "panel_service").preview
+    if preview.enabled and preview.port:
+        print(f"lab-harness apps preview em http://127.0.0.1:{preview.port}/<slug>/")
+    else:
+        print("lab-harness apps preview desativado.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

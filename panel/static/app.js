@@ -16,6 +16,14 @@
     selectedDocPath: "",
     selectedDocContent: "",
 
+    // Apps preview
+    previewEnabled: false,
+    previewPort: null,
+    previewNote: null,
+    previewApps: [],
+    previewAppsMap: new Map(), // slug -> { slug, url, url_reason, updated_at }
+    statusAppSlugs: [],
+
     // Chat & Orbit
     bridgeStatus: "idle",
     agyAvailable: true,
@@ -52,6 +60,8 @@
     chatConvLabel: document.getElementById("chat-conv-label"),
     chatStatusBadge: document.getElementById("chat-status-badge"),
     btnNewChat: document.getElementById("btn-new-chat"),
+    fabricaAppsBar: document.getElementById("fabrica-apps-bar"),
+    fabricaAppsList: document.getElementById("fabrica-apps-list"),
     chatErrorBanner: document.getElementById("chat-error-banner"),
     chatErrorText: document.getElementById("chat-error-text"),
     btnChatReconnect: document.getElementById("btn-chat-reconnect"),
@@ -94,6 +104,7 @@
     statusContent: document.getElementById("status-content"),
     gitStatusOutput: document.getElementById("git-status-output"),
     commitsList: document.getElementById("commits-list"),
+    appsPreviewNotice: document.getElementById("apps-preview-notice"),
     appsList: document.getElementById("apps-list"),
     skillsCountBadge: document.getElementById("skills-count-badge"),
     skillsState: document.getElementById("skills-state"),
@@ -322,9 +333,38 @@
     return null;
   }
 
+  function extractAppsSlugFromFileUrl(rawFileUrl) {
+    const match = String(rawFileUrl || "").match(
+      /^file:\/\/\/.*?\/apps\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:[/?#]|$)/i
+    );
+    return match ? match[1] : null;
+  }
+
+  function appendFileAppReference(parent, label, rawFileUrl) {
+    const slug = extractAppsSlugFromFileUrl(rawFileUrl);
+    if (slug && state.previewAppsMap.has(slug)) {
+      const appInfo = state.previewAppsMap.get(slug);
+      const safePreview = appInfo && appInfo.url ? sanitizeHttpUrl(appInfo.url) : null;
+      if (safePreview) {
+        const link = document.createElement("a");
+        link.className = "md-link";
+        link.href = safePreview;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = `${label || `Abrir ${slug}`} ↗`;
+        parent.appendChild(link);
+        return;
+      }
+    }
+    const codeEl = document.createElement("code");
+    codeEl.className = "md-inline-code";
+    codeEl.textContent = label || rawFileUrl;
+    parent.appendChild(codeEl);
+  }
+
   function appendInlineMarkdown(parent, text) {
     const tokenRe =
-      /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+))/g;
+      /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\[([^\]\n]+)\]\((file:\/\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+)|(file:\/\/\/[^\s<>()]+))/g;
     let lastIndex = 0;
     let match;
 
@@ -358,19 +398,23 @@
         } else {
           parent.appendChild(document.createTextNode(full));
         }
-      } else if (match[4]) {
-        const safeHref = sanitizeHttpUrl(match[4]);
+      } else if (match[4] && match[5]) {
+        appendFileAppReference(parent, match[4], match[5]);
+      } else if (match[6]) {
+        const safeHref = sanitizeHttpUrl(match[6]);
         if (safeHref) {
           const link = document.createElement("a");
           link.className = "md-link";
           link.href = safeHref;
           link.target = "_blank";
           link.rel = "noopener noreferrer";
-          link.textContent = match[4];
+          link.textContent = match[6];
           parent.appendChild(link);
         } else {
           parent.appendChild(document.createTextNode(full));
         }
+      } else if (match[7]) {
+        appendFileAppReference(parent, match[7], match[7]);
       }
 
       lastIndex = tokenRe.lastIndex;
@@ -982,6 +1026,31 @@
 
       row.appendChild(bubble);
       row.appendChild(meta);
+
+      if (msg.role !== "user" && msg.status !== "running" && msg.text && state.previewApps.length) {
+        const mentioned = state.previewApps.filter(
+          (app) => app.url && msg.text.includes(app.slug)
+        );
+        if (mentioned.length) {
+          const previewBar = document.createElement("div");
+          previewBar.className = "msg-preview-bar";
+          for (const app of mentioned) {
+            const safeUrl = sanitizeHttpUrl(app.url);
+            if (!safeUrl) continue;
+            const link = document.createElement("a");
+            link.className = "app-preview-chip";
+            link.href = safeUrl;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = `Abrir ${app.slug} ↗`;
+            previewBar.appendChild(link);
+          }
+          if (previewBar.childElementCount > 0) {
+            row.appendChild(previewBar);
+          }
+        }
+      }
+
       els.chatThread.appendChild(row);
     }
 
@@ -1162,6 +1231,7 @@
         state.activeRunId = null;
         updateBridgeControls();
         renderChatThread();
+        loadApps();
         if (data.status === "cancelled") {
           announce("Turno do agente interrompido.");
         } else if (data.status === "error") {
@@ -1305,6 +1375,146 @@
   }
 
   /* ----------------------------------------------------------------------
+   * Preview Apps (Fabrica strip + Status cards)
+   * -------------------------------------------------------------------- */
+  function applyPreviewAppsData(data) {
+    state.previewEnabled = Boolean(data && data.preview_enabled);
+    state.previewPort =
+      data && typeof data.preview_port === "number" ? data.preview_port : null;
+    state.previewNote = (data && data.preview_note) || null;
+    const apps = Array.isArray(data && data.apps) ? data.apps : [];
+    state.previewApps = apps;
+    state.previewAppsMap = new Map();
+    for (const item of apps) {
+      if (item && item.slug) {
+        state.previewAppsMap.set(item.slug, item);
+      }
+    }
+    renderFabricaAppsBar();
+    renderStatusApps();
+    if (state.messages.length) {
+      renderChatThread();
+    }
+  }
+
+  function renderFabricaAppsBar() {
+    els.fabricaAppsList.textContent = "";
+    if (!state.previewApps.length) {
+      els.fabricaAppsBar.hidden = true;
+      return;
+    }
+
+    els.fabricaAppsBar.hidden = false;
+    for (const app of state.previewApps) {
+      const safeUrl = app.url ? sanitizeHttpUrl(app.url) : null;
+      if (safeUrl) {
+        const link = document.createElement("a");
+        link.className = "app-preview-chip";
+        link.href = safeUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = `Abrir ${app.slug} ↗`;
+        els.fabricaAppsList.appendChild(link);
+      } else {
+        const pill = document.createElement("span");
+        pill.className = "app-preview-chip is-disabled";
+        pill.title = app.url_reason || "Preview indisponível";
+        pill.textContent = `${app.slug} (sem preview)`;
+        els.fabricaAppsList.appendChild(pill);
+      }
+    }
+  }
+
+  function renderStatusApps() {
+    els.appsList.textContent = "";
+
+    if (!state.previewEnabled && state.previewApps.length) {
+      els.appsPreviewNotice.hidden = false;
+      els.appsPreviewNotice.textContent =
+        state.previewNote ||
+        "Servidor de preview isolado está desativado no momento.";
+    } else {
+      els.appsPreviewNotice.hidden = true;
+      els.appsPreviewNotice.textContent = "";
+    }
+
+    const combinedSlugs = Array.from(
+      new Set([
+        ...state.statusAppSlugs,
+        ...state.previewApps.map((item) => item.slug),
+      ])
+    ).sort((a, b) => a.localeCompare(b));
+
+    if (!combinedSlugs.length) {
+      const emptyBox = document.createElement("span");
+      emptyBox.className = "state-box";
+      emptyBox.textContent = "Nenhum app encontrado em apps/.";
+      els.appsList.appendChild(emptyBox);
+      return;
+    }
+
+    for (const slug of combinedSlugs) {
+      const previewInfo = state.previewAppsMap.get(slug) || null;
+      const card = document.createElement("div");
+      card.className = "app-row-card";
+
+      const info = document.createElement("div");
+      info.className = "app-row-info";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "app-row-slug";
+      nameEl.textContent = slug;
+
+      const metaEl = document.createElement("span");
+      metaEl.className = "app-row-meta";
+      if (previewInfo) {
+        const updatedLabel = formatTime(previewInfo.updated_at);
+        metaEl.textContent = updatedLabel
+          ? `index.html pronto · atualizado às ${updatedLabel}`
+          : "index.html pronto";
+      } else {
+        metaEl.textContent = "Sem index.html";
+      }
+
+      info.appendChild(nameEl);
+      info.appendChild(metaEl);
+      card.appendChild(info);
+
+      if (previewInfo) {
+        const safeUrl = previewInfo.url ? sanitizeHttpUrl(previewInfo.url) : null;
+        if (safeUrl) {
+          const openLink = document.createElement("a");
+          openLink.className = "btn btn-secondary btn-compact app-open-btn";
+          openLink.href = safeUrl;
+          openLink.target = "_blank";
+          openLink.rel = "noopener noreferrer";
+          openLink.textContent = "Abrir app ↗";
+          card.appendChild(openLink);
+        } else {
+          const reasonBadge = document.createElement("span");
+          reasonBadge.className = "badge badge-warn";
+          reasonBadge.title =
+            previewInfo.url_reason || "Preview indisponível para este host.";
+          reasonBadge.textContent = "Preview indisponível";
+          card.appendChild(reasonBadge);
+        }
+      }
+
+      els.appsList.appendChild(card);
+    }
+  }
+
+  async function loadApps() {
+    try {
+      const { response, data } = await fetchJson("/api/apps");
+      if (!response.ok || !data) return;
+      applyPreviewAppsData(data);
+    } catch {
+      // keep previous apps snapshot gracefully
+    }
+  }
+
+  /* ----------------------------------------------------------------------
    * Status, Docs & Verify (preserved intact)
    * -------------------------------------------------------------------- */
   function renderStatusSkills(skills) {
@@ -1395,20 +1605,16 @@
         }
       }
 
-      els.appsList.textContent = "";
-      const apps = Array.isArray(data.apps) ? data.apps : [];
-      if (!apps.length) {
-        const emptyChip = document.createElement("span");
-        emptyChip.className = "state-box";
-        emptyChip.textContent = "Nenhum app encontrado em apps/.";
-        els.appsList.appendChild(emptyChip);
+      state.statusAppSlugs = Array.isArray(data.apps) ? data.apps : [];
+      if ("preview_apps" in data) {
+        applyPreviewAppsData({
+          preview_enabled: data.preview_enabled,
+          preview_port: data.preview_port,
+          preview_note: data.preview_note,
+          apps: data.preview_apps,
+        });
       } else {
-        for (const appName of apps) {
-          const chip = document.createElement("span");
-          chip.className = "chip";
-          chip.textContent = appName;
-          els.appsList.appendChild(chip);
-        }
+        renderStatusApps();
       }
 
       const skills = Array.isArray(data.skills) ? data.skills : [];
@@ -1623,6 +1829,7 @@
     els.btnRefresh.addEventListener("click", () => {
       loadStatus();
       loadDocs();
+      loadApps();
       loadChatState();
       announce("Atualizando dados do painel.");
     });
@@ -1709,5 +1916,6 @@
   setActiveTab("fabrica", { syncChat: false });
   loadStatus();
   loadDocs();
+  loadApps();
   syncChatAndStream(false);
 })();
