@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="Lista de tarefas simples e autocontida com armazenamento local.">
+  <meta name="color-scheme" content="light dark">
+  <title>Lista de Tarefas</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 16.5l4.5 4.5L23 11.5' fill='none' stroke='%23ffffff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="header-title-group">
+        <h1>Lista de Tarefas</h1>
+        <p class="subtitle">Organize seu dia com salvamento automático no navegador.</p>
+      </div>
+      <button
+        type="button"
+        id="theme-toggle"
+        class="btn btn-ghost theme-toggle"
+        aria-label="Alternar tema claro e escuro"
+        aria-pressed="false"
+      >
+        <span class="theme-toggle-label" id="theme-toggle-label">Tema escuro</span>
+      </button>
+    </header>
+
+    <main class="app-main" id="main-content">
+      <section class="alert-banner" id="error-banner" role="alert" hidden>
+        <p class="alert-message" id="error-message"></p>
+        <button type="button" id="error-dismiss" class="btn btn-ghost btn-sm">Fechar</button>
+      </section>
+
+      <section class="card" aria-labelledby="new-task-heading">
+        <h2 id="new-task-heading" class="sr-only">Adicionar nova tarefa</h2>
+        <form id="task-form" class="task-form" novalidate>
+          <div class="field-group">
+            <label for="task-input" class="field-label">Nova tarefa</label>
+            <div class="input-row">
+              <input
+                type="text"
+                id="task-input"
+                name="title"
+                class="text-input"
+                placeholder="Ex.: Revisar relatório semanal"
+                maxlength="200"
+                autocomplete="off"
+                aria-describedby="input-hint"
+                required
+              >
+              <button type="submit" class="btn btn-primary" id="add-task-btn">Adicionar</button>
+            </div>
+            <p id="input-hint" class="field-hint">Pressione Enter para adicionar rapidamente.</p>
+          </div>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="tasks-heading">
+        <div class="toolbar">
+          <div class="toolbar-header">
+            <h2 id="tasks-heading" class="section-title">Tarefas</h2>
+            <p id="task-summary" class="task-summary" aria-live="polite">0 pendentes</p>
+          </div>
+
+          <div class="toolbar-controls">
+            <nav class="filter-group" aria-label="Filtrar tarefas">
+              <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">
+                Todas <span class="badge" data-count="all">0</span>
+              </button>
+              <button type="button" class="filter-btn" data-filter="pending" aria-pressed="false">
+                Pendentes <span class="badge" data-count="pending">0</span>
+              </button>
+              <button type="button" class="filter-btn" data-filter="completed" aria-pressed="false">
+                Concluídas <span class="badge" data-count="completed">0</span>
+              </button>
+            </nav>
+
+            <button type="button" id="clear-completed-btn" class="btn btn-danger-ghost" hidden>
+              Limpar concluídas
+            </button>
+          </div>
+        </div>
+
+        <ul id="task-list" class="task-list" aria-label="Lista de tarefas"></ul>
+
+        <div id="empty-state" class="empty-state" hidden>
+          <p class="empty-title" id="empty-title">Nenhuma tarefa por aqui ainda.</p>
+          <p class="empty-description" id="empty-description">
+            Adicione sua primeira tarefa acima para começar.
+          </p>
+        </div>
+      </section>
+
+      <p id="live-status" class="sr-only" role="status" aria-live="polite"></p>
+    </main>
+
+    <footer class="app-footer">
+      <p>Dados salvos localmente via <code>localStorage</code>.</p>
+    </footer>
+  </div>
+</body>
+</html>
